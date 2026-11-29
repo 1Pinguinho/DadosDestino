@@ -445,7 +445,17 @@ input[type='number']::-webkit-inner-spin-button, input[type='number']::-webkit-o
 html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 
 /* ---------- guia de notação, ao lado da rolagem ---------- */
-.roller { display: grid; grid-template-columns: minmax(0, 1fr) 236px; gap: 0 26px; align-items: start; }
+.roller { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 26px; align-items: start; }
+/* Em combate, a faixa do combate fica ao lado do rolador (as mesas ficam livres em cima). */
+.roller.has-combat { grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); }
+.roller > .combat-bar { grid-column: 2; grid-row: 1 / span 4; position: sticky; top: 12px; margin: 22px 0 0; max-height: calc(100vh - 24px); overflow-y: auto; scrollbar-width: thin; }
+.notation-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.notation-help { position: relative; }
+.notation-help > summary { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); cursor: pointer; font: 9px var(--mono); letter-spacing: .7px; list-style: none; }
+.notation-help > summary::-webkit-details-marker { display: none; }
+.notation-help > summary > span:first-child { display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-strong); font-weight: 700; }
+.notation-help[open] > summary, .notation-help > summary:hover { border-color: var(--accent-line); color: var(--ink); }
+.notation-help > .notation-guide { position: absolute; z-index: 25; top: calc(100% + 8px); right: 0; width: min(340px, 86vw); padding: 16px 16px 12px; border: 1px solid var(--line); border-top: 2px solid var(--accent); border-radius: 4px; background: var(--surface); box-shadow: 0 18px 44px color-mix(in srgb, var(--shadow) 60%, transparent); animation: reveal .16s ease-out both; }
 .roller > .spectator-note, .roller > .footer-note { grid-column: 1 / -1; }
 .roller .control-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .roller .die-picker { grid-column: 1 / -1; }
@@ -460,7 +470,8 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 .guide-list button:hover { border-color: var(--warm); color: var(--warm); }
 @media (max-width: 640px) {
   .roller { grid-template-columns: 1fr; }
-  .notation-guide { padding: 16px 0 4px; border-top: 1px solid var(--line); border-left: 0; }
+  .roller.has-combat { grid-template-columns: 1fr; }
+  .roller > .combat-bar { grid-column: 1; grid-row: auto; position: static; max-height: none; }
   .guide-list { grid-template-columns: 1fr 1fr; gap: 10px 14px; }
 }
 
@@ -1288,3 +1299,69 @@ html.reduce-motion .seat-weather { display: none; }
 .summon-seat .seat-waiting { flex: 0 0 auto; min-height: 0; padding: 6px 0; }
 .summon-seat:not(.has-roll) .seat-stage { display: none; }
 .summon-seat .seat-head { gap: 8px; }
+
+/* 2.9: abas do Escudo, inventário, combate pronto e NPCs. */
+.shield-tabs { align-self: flex-start; flex-wrap: wrap; margin-bottom: 2px; }
+.shield-tabs button { min-height: 28px; padding: 0 12px; border: 0; border-radius: 3px; background: transparent; color: var(--muted); cursor: pointer; font: 10px var(--mono); letter-spacing: .6px; }
+.shield-tabs button[aria-pressed='true'] { background: var(--surface-2); color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
+.inventory-list { display: flex; flex-direction: column; gap: 6px; }
+.inventory-item { display: grid; grid-template-columns: 120px minmax(0, 1fr) 96px 110px auto auto; gap: 6px; align-items: center; }
+.inventory-item input, .inventory-item select { height: 30px; min-width: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--field); color: var(--ink); font: 11px var(--mono); }
+.inventory-item [hidden] { display: none; }
+.inventory-qty { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font: 11px var(--mono); }
+.inventory-qty input { width: 54px; height: 30px; padding: 0 6px; border: 1px solid var(--line); border-radius: 3px; background: var(--field); color: var(--ink); font: 11px var(--mono); }
+.preset-form { gap: 10px; }
+.preset-group { display: flex; flex-direction: column; gap: 4px; }
+.preset-pick { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--field); }
+.preset-pick-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--ink); font: 12px var(--serif); cursor: pointer; }
+.preset-pick-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preset-pick input[type='number']:disabled { opacity: .4; }
+.boss-card.is-armed-preset { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.player-seat.npc-seat { border-style: dashed; }
+.npc-seat .seat-avatar { font-size: 16px; color: var(--ok); }
+.npc-seat.is-defeated { opacity: .55; filter: grayscale(.6); }
+.combat-chip.is-npc { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+@media (max-width: 640px) {
+  .inventory-item { grid-template-columns: 1fr 1fr; }
+  .inventory-item > :first-child { grid-column: 1 / -1; }
+  .inventory-item > button { justify-self: end; grid-column: 2; }
+}
+.preset-pick-name input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+
+/* Mirar clicando na mesa: quem dá para escolher, o alvo e quem está na vez. */
+.player-seat.is-choosable { cursor: pointer; transition: border-color .15s, box-shadow .15s, transform .15s; }
+.player-seat.is-choosable.is-enemy-choice:hover { border-color: var(--warm); box-shadow: 0 0 0 1px color-mix(in srgb, var(--warm) 55%, transparent), 0 0 18px color-mix(in srgb, var(--warm) 28%, transparent); transform: translateY(-1px); }
+.player-seat.is-choosable.is-ally-choice:hover { border-color: var(--ok); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ok) 50%, transparent), 0 0 16px color-mix(in srgb, var(--ok) 22%, transparent); transform: translateY(-1px); }
+.player-seat.player-seat.player-seat.is-target { border-color: var(--warm); box-shadow: 0 0 0 2px color-mix(in srgb, var(--warm) 70%, transparent), 0 0 30px color-mix(in srgb, var(--warm) 38%, transparent); }
+.player-seat.is-target .seat-name::after { content: ' ◎'; color: var(--warm); }
+@media (prefers-reduced-motion: reduce) { .player-seat.is-choosable:hover { transform: none; } }
+
+/* Destaques do combate nas mesas: a vez na cor da mesa; alvo vermelho (ataque) ou verde (cura). */
+.party-table { --target-hit: #e5484d; --target-heal: #5ccf8a; }
+.player-seat.player-seat.player-seat.is-turn { border-color: var(--hue-color, var(--accent)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--hue-color, var(--accent)) 75%, transparent), 0 0 32px color-mix(in srgb, var(--hue-color, var(--accent)) 40%, transparent); }
+.player-seat.player-seat.player-seat.is-attack-target { border-color: var(--target-hit); box-shadow: 0 0 0 2px color-mix(in srgb, var(--target-hit) 75%, transparent), 0 0 32px color-mix(in srgb, var(--target-hit) 40%, transparent); }
+.player-seat.player-seat.player-seat.is-heal-target { border-color: var(--target-heal); box-shadow: 0 0 0 2px color-mix(in srgb, var(--target-heal) 70%, transparent), 0 0 30px color-mix(in srgb, var(--target-heal) 36%, transparent); }
+.player-seat.is-attack-target .seat-name::after { color: var(--target-hit); }
+.player-seat.is-heal-target .seat-name::after { content: ' ✚'; color: var(--target-heal); }
+.player-seat.is-choosable.is-enemy-choice:hover { border-color: var(--target-hit); }
+.player-seat.is-choosable.is-ally-choice:hover { border-color: var(--target-heal); }
+
+/* Ícones próprios: mesas de combate, botões e abas. */
+.seat-avatar .seat-icon { width: 17px; height: 17px; stroke-width: 1.7; }
+.boss-seat .seat-avatar .seat-icon { color: var(--warm); }
+.npc-seat .seat-avatar .seat-icon { color: var(--target-heal, var(--ok)); }
+.summon-seat .seat-avatar .seat-icon { width: 14px; height: 14px; color: var(--accent-strong); }
+.combat-button .icon, .boss-actions-row .icon { width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; }
+.combat-title { display: inline-flex; align-items: center; gap: 6px; }
+.combat-title .icon { width: 13px; height: 13px; color: var(--warm); }
+.shield-tabs button { display: inline-flex; align-items: center; gap: 6px; }
+.shield-tabs .icon { width: 13px; height: 13px; }
+.shield-tabs button[aria-pressed='true'] .icon { color: var(--accent-strong); }
+.boss-actions .room-button .icon { width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; }
+.status-badge.is-buff { color: var(--accent-strong); }
+
+/* Tela estreita: o combate vai logo abaixo das mesas, em cima do rolador (sem espremer). */
+@media (max-width: 1279px) {
+  .roller.has-combat { grid-template-columns: minmax(0, 1fr); }
+  .roller.has-combat > .combat-bar { grid-column: 1; grid-row: 1; position: static; max-height: none; margin: 0 0 18px; }
+}

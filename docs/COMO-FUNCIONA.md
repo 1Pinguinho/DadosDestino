@@ -20,10 +20,11 @@ DadosDestino/
 │   │   ├── sheet.js           a ficha do personagem
 │   │   ├── notes.js           notas da mesa
 │   │   ├── rollkind.js        tipo da rolagem (dano, magia, poção)
-│   │   ├── combat.js          faixa de combate: turnos, alvo, socorro e controles do mestre
+│   │   ├── combat.js          faixa de combate (abaixo das mesas): turnos, alvo pela mesa, destaques, controles do mestre
 │   │   ├── shield.js          escudo do mestre: teste às cegas, chefes prontos e notas secretas
 │   │   ├── ambient.js         trilha ambiente (sons gerados na hora)
-│   │   ├── power-editor.js    editor de habilidades (ficha e Escudo): status, área, summons
+│   │   ├── power-editor.js    editor de habilidades (ficha e Escudo): status, área, summons, buffs
+│   │   ├── icons.js           ícones próprios (sprite SVG do index.html)
 │   │   ├── seatlook.js        visual da mesa: superfície, moldura, brasão, efeito e cores
 │   │   ├── sound.js           som dos dados (gerado na hora, sem arquivos de áudio)
 │   │   ├── titlebar.js        barra de título do app, na cor do tema
@@ -113,7 +114,10 @@ padrão, menos o idioma e os atalhos.
   duração e tipo de resistência de cada status). O dano é rolado pelo servidor no fim do turno.
 - **Escudo do mestre:** aba **Escudo**, só para o mestre. Teste às cegas (o servidor manda o
   resultado inteiro só para o mestre e, se ele marcar, para quem rolou; os outros recebem "?"),
-  chefes prontos (em `dados/contas/<id>/chefes.json`) e notas secretas (no arquivo da mesa salva).
+  chefes, inimigos e NPCs prontos com inventário (em `dados/contas/<id>/chefes.json`), combates
+  prontos (em `dados/contas/<id>/combates.json`; o armado fica no arquivo da mesa) e notas
+  secretas (no arquivo da mesa salva). NPCs, inventário e combate pronto ficam em
+  `Server/TableHub.Npcs.cs`; buffs em `Server/TableHub.Buffs.cs`.
 - **Combate:** o mestre inicia na mesa (**Iniciar combate**). A faixa de combate mostra a rodada,
   a ordem e o que fazer agora. Na sua vez, a próxima rolagem conta como o passo do combate
   (iniciativa, ataque, Reflexos ou Medicina); o tipo escolhido no rolador (dano, poção) tem

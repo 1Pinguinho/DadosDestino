@@ -12,6 +12,8 @@ public sealed partial class TableHub
 {
     private static readonly TimeSpan ReactionTime = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan TurnTime = TimeSpan.FromMinutes(1);
+    // Sem inimigos de pé: tempo até o combate terminar sozinho.
+    private static readonly TimeSpan AutoEndDelay = TimeSpan.FromSeconds(30);
     private const int MaxFighters = 30;
     private static IHubContext<TableHub>? sharedHub;
     private static System.Threading.Timer? combatClock;
@@ -26,7 +28,11 @@ public sealed partial class TableHub
 
     // ---------- comandos do mestre ----------
 
-    public Task StartCombat() => MasterCombat((room, _) =>
+    public Task StartCombat() => MasterCombat((room, _) => BeginCombat(room));
+
+    // Começa o combate. Com um combate pronto armado, os chefes, inimigos e NPCs dele
+    // entram sozinhos (e o combate pronto desarma).
+    private void BeginCombat(RoomState room)
     {
         if (room.Combat is not null)
         {
@@ -42,7 +48,16 @@ public sealed partial class TableHub
         }
         room.Combat = combat;
         combat.LastEvent = new CombatEvent("start", null, null, null);
-    });
+        if (room.ArmedPresetId is { } presetId)
+        {
+            room.ArmedPresetId = null;
+            if (MasterPreset(room, presetId) is { } preset)
+            {
+                AddPreset(room, combat, preset);
+            }
+            Persist(CurrentSeat().Code, room);
+        }
+    }
 
     public Task AddBoss(BossRequest request) => MasterCombat((room, combat) =>
     {
@@ -318,7 +333,7 @@ public sealed partial class TableHub
             case "attack":
             {
                 var current = RequireTurn(combat!, actor, "act");
-                var weapon = current.IsBoss && roll.AbilityId == "weapon";
+                var weapon = current.MasterSide && roll.AbilityId == "weapon";
                 var preview = roll.AbilityId is not null && !weapon ? current.Powers.FirstOrDefault(candidate => candidate.Id == roll.AbilityId)
                     ?? (actor.AccountId is { } accountId ? AccountStore.Instance.ReadActive(accountId, sheet => sheet.Powers.FirstOrDefault(candidate => candidate.Id == roll.AbilityId)) : null)
                     : null;
@@ -352,7 +367,7 @@ public sealed partial class TableHub
                 var type = DamageTypes.Contains(roll.DamageType) ? roll.DamageType! : "physical";
                 var statusIds = Power.CleanStatuses(new[] { roll.StatusId }).Where(id => id != Power.Taunt).ToList();
                 Power? power = null;
-                if (roll.AbilityId is not null && !weapon && current.IsBoss && current.ChargingPowerId == roll.AbilityId && preview is not null)
+                if (roll.AbilityId is not null && !weapon && current.MasterSide && current.ChargingPowerId == roll.AbilityId && preview is not null)
                 {
                     // Solta a habilidade carregada na vez anterior (já foi paga).
                     power = preview;
@@ -365,7 +380,7 @@ public sealed partial class TableHub
                     {
                         throw new HubException("INVALID_ROLL");
                     }
-                    if (power.Charge && current.IsBoss)
+                    if (power.Charge && current.MasterSide)
                     {
                         // Carga: anuncia agora e solta na próxima vez do chefe.
                         current.ChargingPowerId = power.Id;
@@ -444,6 +459,7 @@ public sealed partial class TableHub
                 {
                     throw new HubException("TARGET_UNAVAILABLE");
                 }
+                total += SkillBuff(current, "medicina");
                 var hp = HpOf(room, target);
                 var dt = RescueDt(hp);
                 var natural = roll.Dice?.FirstOrDefault(die => die.Sides == 20 && die.Used)?.Natural;
@@ -537,6 +553,7 @@ public sealed partial class TableHub
         if (tick && room is not null && combat.Phase == "turns" && combat.Current is { Dead: false } outgoing)
         {
             TickStatuses(room, combat, outgoing);
+            TickBuffs(outgoing);
             // Provocar conta os turnos de quem foi provocado.
             if (outgoing.TauntedById is not null && --outgoing.TauntTurnsLeft <= 0)
             {
@@ -603,7 +620,7 @@ public sealed partial class TableHub
             }
             fighter.PotionUsed = false;
             StartPowerTurn(fighter);
-            fighter.ActionsLeft = Math.Max(1, fighter.Actions);
+            fighter.ActionsLeft = Math.Max(1, fighter.Actions) + ExtraActions(fighter);
             combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
             return;
         }
@@ -613,6 +630,7 @@ public sealed partial class TableHub
     private static async Task CombatTick()
     {
         var updates = new List<(string Code, (CombatView? Public, CombatView? Master, string? MasterConnection) Views)>();
+        var finished = new List<(string Code, ChatMessage? Summary)>();
         var changed = new List<string>();
         lock (RoomsLock)
         {
@@ -623,6 +641,28 @@ public sealed partial class TableHub
                 if (combat is null)
                 {
                     continue;
+                }
+                // Todos os inimigos caíram: o combate termina sozinho em 30 s (se o mestre não encerrar).
+                if (combat.Phase == "turns" && combat.Fighters.Any(fighter => fighter.IsBoss && !fighter.IsSummon))
+                {
+                    var enemiesStanding = combat.Fighters.Any(fighter => fighter.IsBoss && !fighter.Dead && fighter.Hp > 0);
+                    if (enemiesStanding)
+                    {
+                        combat.AutoEndUtc = null;
+                    }
+                    else if (combat.AutoEndUtc is null)
+                    {
+                        combat.AutoEndUtc = now + AutoEndDelay;
+                        combat.LastEvent = new CombatEvent("victory", null, null, (int)AutoEndDelay.TotalSeconds);
+                        updates.Add((code, CombatViews(room)));
+                        continue;
+                    }
+                    else if (now >= combat.AutoEndUtc)
+                    {
+                        var summary = FinishCombat(room, room.Players.Values.FirstOrDefault(player => player.IsMaster));
+                        finished.Add((code, summary));
+                        continue;
+                    }
                 }
                 // Chefes automáticos jogam sozinhos (com um respiro entre os passos).
                 if (AutoStep(room, combat, now))
@@ -671,6 +711,14 @@ public sealed partial class TableHub
         {
             await SendCombat(sharedHub.Clients, code, views);
         }
+        foreach (var (code, summary) in finished)
+        {
+            await sharedHub.Clients.Group(code).SendAsync("CombatUpdated", (CombatView?)null);
+            if (summary is not null)
+            {
+                await sharedHub.Clients.Group(code).SendAsync("ChatMessage", summary);
+            }
+        }
         foreach (var accountId in changed.Distinct())
         {
             await NotifyAccountChanged(sharedHub, accountId);
@@ -678,7 +726,7 @@ public sealed partial class TableHub
     }
 
     private static bool Controls(PlayerState actor, Fighter fighter) =>
-        fighter.IsBoss ? actor.IsMaster : fighter.IsSummon ? fighter.OwnerPlayerId == actor.Id : fighter.PlayerId == actor.Id;
+        fighter.MasterSide ? actor.IsMaster : fighter.IsSummon ? fighter.OwnerPlayerId == actor.Id : fighter.PlayerId == actor.Id;
 
     private static Fighter RequireTurn(CombatState combat, PlayerState actor, string step)
     {
@@ -806,12 +854,15 @@ public sealed partial class TableHub
                 fighter.Statuses.Select(effect => new StatusView(effect.Id, effect.Stacks, effect.TurnsLeft)).ToArray(),
                 new Dictionary<string, int>(fighter.PowerUses),
                 new Dictionary<string, int>(fighter.PowerCooldowns),
-                forMaster && fighter.IsBoss ? BossDetails(fighter) : null,
+                forMaster && fighter.MasterSide ? BossDetails(fighter) : null,
                 fighter.TauntedById,
                 fighter.TauntTurnsLeft,
                 fighter.IsSummon ? new SummonView(fighter.OwnerId, fighter.SummonType, fighter.RoundsLeft, fighter.Ea, fighter.EaMax) : null,
                 fighter.Phase,
-                fighter.ChargingPowerId is { } charging ? fighter.Powers.FirstOrDefault(power => power.Id == charging)?.Name : null);
+                fighter.ChargingPowerId is { } charging ? fighter.Powers.FirstOrDefault(power => power.Id == charging)?.Name : null,
+                fighter.IsNpc,
+                fighter.Category,
+                fighter.Buffs.Select(buff => new BuffView(buff.Name, buff.Skill, buff.Bonus, buff.Damage, buff.Actions, buff.TurnsLeft)).ToArray());
         }).ToArray();
         return new CombatView(
             combat.Phase,
@@ -838,7 +889,8 @@ public sealed partial class TableHub
             combat.AreaTargets.Select(target => new AreaTargetView(target.Id, target.Fraction, target.Defense)).ToArray(),
             combat.ChosenTargets.ToArray(),
             combat.Log.ToArray(),
-            new Dictionary<string, string>(combat.Names));
+            new Dictionary<string, string>(combat.Names),
+            combat.AutoEndUtc is { } autoEnd ? new DateTimeOffset(autoEnd).ToUnixTimeMilliseconds() : 0);
     }
 
     private async Task MasterCombat(Action<RoomState, CombatState?> change)
@@ -957,6 +1009,8 @@ public sealed partial class TableHub
         public List<string> ChosenTargets { get; } = new();
         // Chefe automático: quando ele faz o próximo passo (dá tempo de todos acompanharem).
         public DateTime AutoNextUtc { get; set; }
+        // Todos os inimigos caíram: quando o combate termina sozinho.
+        public DateTime? AutoEndUtc { get; set; }
         public HashSet<string> ChangedAccounts { get; } = new(StringComparer.Ordinal);
         public Fighter? Current => TurnIndex >= 0 && TurnIndex < Fighters.Count ? Fighters[TurnIndex] : null;
         public bool IsArea => AreaTargets.Count > 0;
@@ -1014,6 +1068,20 @@ public sealed partial class TableHub
         public string? PlayerId { get; init; }
         public string Name { get; set; } = string.Empty;
         public bool IsBoss { get; init; }
+        // NPC: ficha do Escudo (como a do chefe) do lado dos jogadores, controlada pelo mestre.
+        public bool IsNpc { get; init; }
+        // Chefe, inimigo ou NPC: o mestre controla e os valores ficam no combate.
+        public bool MasterSide => IsBoss || IsNpc;
+        // Mesmo modelo várias vezes no combate: " 2", " 3"...
+        public string NameSuffix { get; set; } = string.Empty;
+        // Aba do Escudo de onde veio: "boss", "enemy" ou "npc" (só muda a etiqueta da mesa).
+        public string Category { get; set; } = "boss";
+        // Inventário: quanto tinha (do modelo) e quanto já gastou de cada item.
+        public Dictionary<string, int> ItemStock { get; set; } = new(StringComparer.Ordinal);
+        public Dictionary<string, int> ItemsUsed { get; } = new(StringComparer.Ordinal);
+        // Buffs ativos (bônus de perícia, dano e ações a mais, por alguns turnos).
+        public List<ActiveBuff> Buffs { get; } = new();
+        public int ItemsLeft(string itemId) => Math.Max(0, ItemStock.GetValueOrDefault(itemId) - ItemsUsed.GetValueOrDefault(itemId));
         // Summon: de quem é (lutador e, se for de jogador, o jogador), tipo, rodadas que
         // faltam (Invocação), rodada em que nasceu (só ataca a partir da próxima), bônus de
         // ataque e habilidades próprias.
@@ -1025,7 +1093,7 @@ public sealed partial class TableHub
         public int SummonedRound { get; init; }
         public int AttackBonus { get; set; }
         public List<SummonAbility> SummonAbilities { get; set; } = new();
-        public bool LocalHp => IsBoss || IsSummon;
+        public bool LocalHp => IsBoss || IsNpc || IsSummon;
         // Chefe: fase (1 ou 2), a segunda fase do modelo e a habilidade sendo carregada.
         public int Phase { get; set; } = 1;
         public BossPhase? Phase2 { get; set; }
@@ -1106,7 +1174,7 @@ public sealed record AreaTargetView(string Id, double? Fraction, int? Defense);
 public sealed record FighterView(string Id, string? PlayerId, string Name, bool IsBoss, int? Initiative, int Hp, int HpMax,
     bool Down, bool Defeated, int Chances, bool LastChance, bool Dead, int? Dt, bool PotionUsed, int Reflex, int Medicine,
     IReadOnlyList<StatusView> Statuses, IReadOnlyDictionary<string, int> PowerUses, IReadOnlyDictionary<string, int> PowerCooldowns, BossView? Boss,
-    string? TauntedById, int TauntTurns, SummonView? Summon, int Phase, string? Charging);
+    string? TauntedById, int TauntTurns, SummonView? Summon, int Phase, string? Charging, bool IsNpc, string Category, IReadOnlyList<BuffView> Buffs);
 
 public sealed record SummonView(string? OwnerId, string Type, int? RoundsLeft, int Ea, int EaMax);
 
@@ -1115,4 +1183,4 @@ public sealed record CombatView(string Phase, bool Paused, int Round, string? Cu
     long Deadline, IReadOnlyList<FighterView> Fighters, CombatEvent? LastEvent, IReadOnlyList<StatusTick> Ticks, bool StatusApplied,
     string AttackType, bool Critical, IReadOnlyList<string> PendingStatusIds, string? AbilityName, string? AbilityNotation, string? CounterId, string? DefenseSkill,
     IReadOnlyList<AreaTargetView> AreaTargets, IReadOnlyList<string> ChosenTargets, IReadOnlyList<LogEntry> Log,
-    IReadOnlyDictionary<string, string> Names);
+    IReadOnlyDictionary<string, string> Names, long AutoEndAt);

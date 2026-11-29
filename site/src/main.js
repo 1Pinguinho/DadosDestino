@@ -16,6 +16,7 @@ import { initNotes } from './notes.js';
 import { describeEffect, initRollKind } from './rollkind.js';
 import { initCombat, STATUS_ICONS } from './combat.js';
 import { initShield } from './shield.js';
+import { icon } from './icons.js';
 import { initAmbient } from './ambient.js';
 import { applySeatLook, initSeatLookSettings } from './seatlook.js';
 import { initHome } from './home.js';
@@ -286,8 +287,7 @@ function fillCombatSeat(entry, fighter, { look, color, avatar, tag, lastRoll }) 
   applySeatLook(entry.seat, look);
   if (entry.avatarKey !== avatar) {
     entry.avatarKey = avatar;
-    entry.avatar.replaceChildren();
-    entry.avatar.textContent = avatar;
+    entry.avatar.replaceChildren(avatar.startsWith('i:') ? icon(avatar.slice(2), 'seat-icon') : avatar);
   }
   entry.name.textContent = fighter.name;
   entry.presence.textContent = [tag, fighter.defeated ? t('combat.defeated') : ''].filter(Boolean).join(' · ');
@@ -297,11 +297,11 @@ function fillCombatSeat(entry, fighter, { look, color, avatar, tag, lastRoll }) 
     hasEa: Boolean(summonEa), names: { hp: t('stat.hp'), ea: t('stat.ea') },
   });
   entry.seat.querySelector('.seat-conditions-summon')?.remove();
-  if (fighter.statuses?.length || fighter.tauntedById) {
+  if (fighter.statuses?.length || fighter.tauntedById || fighter.buffs?.length) {
     const icons = document.createElement('span');
     icons.className = 'status-badges seat-conditions-summon';
     icons.textContent = [...(fighter.statuses || []).map((effect) => `${STATUS_ICONS[effect.id] || '•'}${effect.stacks > 1 ? effect.stacks : ''}`),
-      fighter.tauntedById ? STATUS_ICONS.provocar : ''].join(' ');
+      fighter.tauntedById ? STATUS_ICONS.provocar : '', fighter.buffs?.length ? '✨' : ''].join(' ').trim();
     entry.seat.querySelector('.seat-details')?.append(icons);
   }
   if (!entry.animator.isPlaying()) {
@@ -336,7 +336,7 @@ function renderBossSeats() {
   const latest = new Map(partyState.rolls.filter((roll) => roll.seatFighterId).map((roll) => [seatKey(roll), roll]));
   const bosses = combatFighters.filter((fighter) => fighter.isBoss && !fighter.summon);
   const summons = combatFighters.filter((fighter) => fighter.summon && !fighter.dead);
-  const keys = new Set([...bosses.map((fighter) => `boss:${fighter.id}`), ...summons.map((fighter) => `summon:${fighter.id}`)]);
+  const keys = new Set([...combatFighters.filter((fighter) => fighter.isNpc && !fighter.summon).map((fighter) => `boss:${fighter.id}`), ...bosses.map((fighter) => `boss:${fighter.id}`), ...summons.map((fighter) => `summon:${fighter.id}`)]);
   for (const key of [...seats.keys()]) {
     if ((key.startsWith('boss:') || key.startsWith('summon:')) && !keys.has(key)) {
       removeSeat(key);
@@ -370,10 +370,23 @@ function renderBossSeats() {
       group.root.insertBefore(entry.seat, group.root.firstElementChild);
     }
     focusButtonFor(entry, key);
-    fillCombatSeat(entry, fighter, { look: master?.look, color: master?.color, avatar: '☠', tag: t('boss.seatTag'), lastRoll: latest.get(key) });
+    fillCombatSeat(entry, fighter, { look: master?.look, color: master?.color, avatar: fighter.category === 'enemy' ? 'i:sword' : 'i:crown', tag: t(fighter.category === 'enemy' ? 'enemy.seatTag' : 'boss.seatTag'), lastRoll: latest.get(key) });
     placeSummons(group.side, summons.filter((summon) => summon.summon.ownerId === fighter.id), master, latest);
     group.root.classList.toggle('has-summons', group.side.children.length > 0);
   });
+  // NPCs (aliados do mestre): mesa ao lado das dos jogadores, com os summons embaixo.
+  const npcs = combatFighters.filter((fighter) => fighter.isNpc && !fighter.summon);
+  for (const fighter of npcs) {
+    const key = `boss:${fighter.id}`;
+    const entry = seats.get(key) || createSeat(key);
+    entry.seat.classList.add('npc-seat');
+    if (entry.seat.parentElement !== partySeats) {
+      partySeats.append(entry.seat);
+    }
+    focusButtonFor(entry, key);
+    fillCombatSeat(entry, fighter, { look: master?.look, color: master?.color, avatar: 'i:ally', tag: t('npc.seatTag'), lastRoll: latest.get(key) });
+    attachSummons(entry, summons.filter((summon) => summon.summon.ownerId === fighter.id), master, latest);
+  }
   // Summons dos jogadores: embaixo da mesa do dono.
   for (const player of partyState.players || []) {
     const entry = seats.get(player.id);
@@ -381,20 +394,24 @@ function renderBossSeats() {
       continue;
     }
     const owner = combatFighters.find((fighter) => !fighter.isBoss && !fighter.summon && fighter.playerId === player.id);
-    const mine = owner ? summons.filter((summon) => summon.summon.ownerId === owner.id) : [];
-    let box = entry.seat.querySelector(':scope > .seat-summons');
-    if (!box && mine.length) {
-      box = document.createElement('div');
-      box.className = 'seat-summons';
-      entry.seat.append(box);
-    }
-    if (box) {
-      placeSummons(box, mine, player, latest);
-      box.hidden = mine.length === 0;
-    }
+    attachSummons(entry, owner ? summons.filter((summon) => summon.summon.ownerId === owner.id) : [], player, latest);
   }
   bossSeats.classList.toggle('is-solo', bosses.length === 1);
   updateTableFocus();
+}
+
+// Caixa dos summons embaixo de uma mesa (jogador ou NPC).
+function attachSummons(entry, mine, owner, latest) {
+  let box = entry.seat.querySelector(':scope > .seat-summons');
+  if (!box && mine.length) {
+    box = document.createElement('div');
+    box.className = 'seat-summons';
+    entry.seat.append(box);
+  }
+  if (box) {
+    placeSummons(box, mine, owner, latest);
+    box.hidden = mine.length === 0;
+  }
 }
 
 // Mesinhas dos summons (menores), na ordem em que nasceram.
@@ -407,7 +424,7 @@ function placeSummons(container, list, owner, latest) {
     if (container.children[index] !== entry.seat) {
       container.insertBefore(entry.seat, container.children[index] || null);
     }
-    fillCombatSeat(entry, fighter, { look: owner?.look, color: owner?.color, avatar: '✦', tag: summonTag(fighter), lastRoll: latest.get(key) });
+    fillCombatSeat(entry, fighter, { look: owner?.look, color: owner?.color, avatar: 'i:spark', tag: summonTag(fighter), lastRoll: latest.get(key) });
   });
   for (const child of [...container.children].slice(list.length)) {
     if (!list.some((fighter) => `summon:${fighter.id}` === child.dataset.playerId)) {
@@ -1003,6 +1020,16 @@ const signed = (value) => (value ? (value > 0 ? `+${value}` : String(value)) : '
 
 function useAbility(sheet, power) {
   const state = combat.powerState();
+  if (power.kind === 'buff') {
+    // Buff: só no combate, na sua vez; vai em você, no aliado escolhido ou em todos.
+    if (!state.inCombat || !state.myTurnAct) {
+      showFeedback(state.inCombat ? 'power.notYourTurn' : 'power.buffCombatOnly');
+      return;
+    }
+    roomManager?.invoke('UseBuff', power.id, power.area === 'area' ? null : (powerTarget.value || null))
+      .catch((error) => { feedback.textContent = errorText(error, 'combat.failed'); });
+    return;
+  }
   if (power.kind !== 'recovery' && power.kind !== 'summon' && state.inCombat) {
     if (!state.myTurnAct) {
       showFeedback('power.notYourTurn');
@@ -1030,7 +1057,7 @@ function useAbility(sheet, power) {
 
 function renderPowers() {
   const sheet = currentAccount() && partyState.code && !partyState.isSpectator ? sheets.active() : null;
-  const powers = (sheet?.powers || []).filter((power) => power.name && power.notation);
+  const powers = (sheet?.powers || []).filter((power) => power.name && (power.notation || power.kind === 'buff'));
   powersBlock.hidden = powers.length === 0;
   if (!sheet) {
     powersList.replaceChildren();
@@ -1038,7 +1065,7 @@ function renderPowers() {
   }
   const state = combat.powerState();
   // Alvo das curas individuais: você ou outro jogador com ficha.
-  const needsTarget = powers.some((power) => power.kind === 'recovery' && power.area !== 'area');
+  const needsTarget = powers.some((power) => (power.kind === 'recovery' || power.kind === 'buff') && power.area !== 'area');
   powerTarget.hidden = !needsTarget;
   const previous = powerTarget.value;
   powerTarget.replaceChildren(new Option(t('kind.onMe'), ''),
@@ -1056,7 +1083,7 @@ function renderPowers() {
     const meta = document.createElement('b');
     const cooldown = state.cooldowns[power.id] || 0;
     const uses = state.uses[power.id] || 0;
-    const parts = [power.notation];
+    const parts = [power.kind === 'buff' ? '✨' : power.notation];
     if (power.eaCost > 0) {
       parts.push(`${power.eaCost} ${sheetLabel(sheet, 'stat.ea')}`);
     }
@@ -1102,5 +1129,14 @@ document.querySelectorAll('[data-example]').forEach((button) => {
     notationInput.value = button.dataset.example;
     showFeedback();
     notationInput.focus();
+    document.querySelector('#notation-help')?.removeAttribute('open');
   });
+});
+
+// A ajuda da notação fecha ao clicar fora dela.
+document.addEventListener('click', (event) => {
+  const help = document.querySelector('#notation-help');
+  if (help?.open && !help.contains(event.target)) {
+    help.open = false;
+  }
 });

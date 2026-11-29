@@ -155,7 +155,7 @@ public sealed class Sheet
         var powerIds = new HashSet<string>(StringComparer.Ordinal);
         Powers = (Powers ?? new()).Where(power => power is not null).Take(Power.MaxPowers)
             .Select(power => power.Normalized())
-            .Where(power => power.Name.Length > 0 && power.Notation.Length > 0 && powerIds.Add(power.Id))
+            .Where(power => power.Name.Length > 0 && (power.Notation.Length > 0 || power.Kind == "buff") && powerIds.Add(power.Id))
             .ToList();
     }
 
@@ -221,7 +221,7 @@ public sealed class QuickRoll
 public sealed class Power
 {
     public const int MaxPowers = 30;
-    public static readonly string[] Kinds = { "physical", "magic", "pierce", "recovery", "summon" };
+    public static readonly string[] Kinds = { "physical", "magic", "pierce", "recovery", "summon", "buff" };
     public static readonly string[] DamageStatusIds =
     {
         "queimando", "chamaInfernal", "sangrando", "hemorragia", "envenenado", "corroido",
@@ -271,8 +271,24 @@ public sealed class Power
     // Só chefes: só pode usar na segunda fase.
     public bool Phase2Only { get; set; }
 
+    // Buff (Kind = "buff"): bônus numa perícia ("" nenhuma, "*" todas), bônus de dano e ações
+    // a mais por turno, por alguns turnos de quem recebe. Vai em você, num aliado ou em todos.
+    public string BuffSkill { get; set; } = string.Empty;
+    public int BuffBonus { get; set; }
+    public int BuffDamage { get; set; }
+    public int BuffActions { get; set; }
+    public int BuffTurns { get; set; } = 2;
+
+    // Item do inventário de um chefe ou NPC (só existe no combate, nunca é salvo):
+    // o item de origem e se ele gasta ao usar (poção e consumível).
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool IsAttack => Kind is not ("recovery" or "summon");
+    public string? ItemId { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ItemConsumes { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsAttack => Kind is not ("recovery" or "summon" or "buff");
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsSummon => Kind == "summon";
@@ -299,13 +315,18 @@ public sealed class Power
             EaCost = Sheet.Clamp(EaCost, 0, Sheet.MaxStatus),
             UsesPerTurn = Sheet.Clamp(UsesPerTurn, 0, 10),
             Cooldown = Sheet.Clamp(Cooldown, 0, 20),
-            StatusIds = kind is "recovery" or "summon" ? new List<string>() : CleanStatuses((StatusIds ?? new()).Append(StatusId)),
+            StatusIds = kind is "recovery" or "summon" or "buff" ? new List<string>() : CleanStatuses((StatusIds ?? new()).Append(StatusId)),
             StatusId = null,
             TauntTurns = Sheet.Clamp(TauntTurns, 1, 10),
             RecoverStat = RecoverStat == "ea" ? "ea" : "hp",
-            Area = kind == "summon" ? "single" : Area == "area" ? "area" : Area == "multi" && kind is not ("recovery" or "summon") ? "multi" : "single",
+            Area = kind == "summon" ? "single" : Area == "area" ? "area" : Area == "multi" && kind is not ("recovery" or "summon" or "buff") ? "multi" : "single",
+            BuffSkill = kind != "buff" ? string.Empty : BuffSkill == "*" ? "*" : Sheet.SkillList.Any(skill => skill.Id == BuffSkill) ? BuffSkill : string.Empty,
+            BuffBonus = kind == "buff" ? Sheet.Clamp(BuffBonus, -20, 20) : 0,
+            BuffDamage = kind == "buff" ? Sheet.Clamp(BuffDamage, -99, 99) : 0,
+            BuffActions = kind == "buff" ? Sheet.Clamp(BuffActions, 0, 3) : 0,
+            BuffTurns = Sheet.Clamp(BuffTurns, 1, 10),
             Summon = kind == "summon" ? (Summon ?? new SummonDef()).Normalized() : null,
-            Charge = Charge && kind is not ("recovery" or "summon"),
+            Charge = Charge && kind is not ("recovery" or "summon" or "buff"),
             Phase2Only = Phase2Only,
             MaxUses = Sheet.Clamp(MaxUses, 0, 99),
             Description = Sheet.Clean(Description, 300),

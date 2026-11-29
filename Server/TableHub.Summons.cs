@@ -237,7 +237,7 @@ public sealed partial class TableHub
     // O mestre usa a invocação do chefe (o servidor cria os summons).
     public Task BossSummon(string powerId) => TurnAction((room, combat, current, actor) =>
     {
-        if (!current.IsBoss || current.IsSummon || combat.Step != "act")
+        if (!current.MasterSide || current.IsSummon || combat.Step != "act")
         {
             throw new HubException("WRONG_STEP");
         }

@@ -263,6 +263,7 @@ public sealed partial class TableHub : Hub
                     Notes = saved.Notes ?? new(),
                     MasterNotes = saved.MasterNotes ?? string.Empty,
                     System = "abismo",
+                    ArmedPresetId = saved.ArmedPresetId,
                 });
             }
         }
@@ -398,6 +399,7 @@ public sealed partial class TableHub : Hub
             Notes = room.Notes.ToList(),
             MasterNotes = room.MasterNotes,
             System = room.System,
+            ArmedPresetId = room.ArmedPresetId,
         });
     }
 
@@ -557,7 +559,7 @@ public sealed partial class TableHub : Hub
             string? seatFighterId = null;
             if (roll.SeatFighterId is { } seatId)
             {
-                if (!actor.IsMaster || room.Combat?.Fighters.FirstOrDefault(fighter => fighter.Id == seatId) is not { IsBoss: true })
+                if (!actor.IsMaster || room.Combat?.Fighters.FirstOrDefault(fighter => fighter.Id == seatId) is not { MasterSide: true })
                 {
                     throw new HubException("INVALID_ROLL");
                 }
@@ -1182,6 +1184,8 @@ public sealed partial class TableHub : Hub
         public List<ChatMessage> Chat { get; } = new();
         public List<RoomNote> Notes { get; set; } = new();
         public CombatState? Combat { get; set; }
+        // Combate pronto que entra sozinho no próximo combate.
+        public string? ArmedPresetId { get; set; }
         public string MasterNotes { get; set; } = string.Empty;
         public string Ambient { get; set; } = string.Empty;
         public string System { get; set; } = "abismo";

@@ -186,32 +186,40 @@ public sealed partial class TableHub
     public async Task EndCombat()
     {
         var (code, playerId) = CurrentSeat();
-        ChatMessage? message = null;
+        ChatMessage? message;
         lock (RoomsLock)
         {
             var (room, master) = RequireMaster(code, playerId);
-            var combat = room.Combat;
-            if (combat is not null && combat.Fighters.Count > 0 && combat.Round > 0)
-            {
-                var summary = new CombatSummary(combat.Round, combat.Fighters.Select(fighter => new FighterSummary(
-                    NameOf(room, fighter), fighter.IsBoss, fighter.Stats.Dealt, fighter.Stats.Taken, fighter.Stats.Hits, fighter.Stats.Misses,
-                    fighter.Stats.Crits, fighter.Stats.Fumbles, fighter.Stats.Downs, fighter.Stats.Rescues, fighter.Dead)).ToArray());
-                message = new ChatMessage(Guid.NewGuid().ToString("N"), master.Id, master.Name, master.Color, string.Empty,
-                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), summary);
-                room.Chat.Add(message);
-                if (room.Chat.Count > MaxChatHistory)
-                {
-                    room.Chat.RemoveAt(0);
-                }
-            }
-            room.Combat = null;
-            room.LastActivityUtc = DateTime.UtcNow;
+            message = FinishCombat(room, master);
         }
         await Clients.Group(code).SendAsync("CombatUpdated", (CombatView?)null);
         if (message is not null)
         {
             await Clients.Group(code).SendAsync("ChatMessage", message);
         }
+    }
+
+    // Tira o combate da sala e devolve o resumo (já guardado no chat), se teve rodada.
+    private static ChatMessage? FinishCombat(RoomState room, PlayerState? master)
+    {
+        ChatMessage? message = null;
+        var combat = room.Combat;
+        if (combat is not null && combat.Fighters.Count > 0 && combat.Round > 0)
+        {
+            var summary = new CombatSummary(combat.Round, combat.Fighters.Select(fighter => new FighterSummary(
+                NameOf(room, fighter), fighter.IsBoss, fighter.Stats.Dealt, fighter.Stats.Taken, fighter.Stats.Hits, fighter.Stats.Misses,
+                fighter.Stats.Crits, fighter.Stats.Fumbles, fighter.Stats.Downs, fighter.Stats.Rescues, fighter.Dead)).ToArray());
+            message = new ChatMessage(Guid.NewGuid().ToString("N"), master?.Id ?? string.Empty, master?.Name ?? string.Empty, master?.Color ?? PlayerColors[0], string.Empty,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), summary);
+            room.Chat.Add(message);
+            if (room.Chat.Count > MaxChatHistory)
+            {
+                room.Chat.RemoveAt(0);
+            }
+        }
+        room.Combat = null;
+        room.LastActivityUtc = DateTime.UtcNow;
+        return message;
     }
 
     private static string NameOf(RoomState room, Fighter fighter) =>

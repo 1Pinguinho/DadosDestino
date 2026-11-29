@@ -32,12 +32,24 @@ public sealed partial class TableHub
     // Confere e gasta: EA, usos neste turno e recarga. Devolve a habilidade.
     private static Power UsePower(RoomState room, CombatState? combat, Fighter? fighter, PlayerState? actor, string powerId, List<string> changedAccounts)
     {
-        var power = fighter is { IsBoss: true }
+        var power = fighter is { MasterSide: true }
             ? fighter.Powers.FirstOrDefault(candidate => candidate.Id == powerId) ?? throw new HubException("NO_ABILITY")
             : FindPower(actor ?? throw new HubException("NO_SHEET"), powerId);
-        if (fighter is { IsBoss: true } && power.MaxUses > 0 && fighter.PowerTotalUses.GetValueOrDefault(power.Id) >= power.MaxUses)
+        if (fighter is { MasterSide: true } && power.MaxUses > 0 && fighter.PowerTotalUses.GetValueOrDefault(power.Id) >= power.MaxUses)
         {
             throw new HubException("ABILITY_USED");
+        }
+        // Item do inventário: precisa ter sobrado (poção e consumível gastam um).
+        if (fighter is { MasterSide: true } && power.ItemId is { } itemId)
+        {
+            if (fighter.ItemsLeft(itemId) <= 0)
+            {
+                throw new HubException("NO_ITEM");
+            }
+            if (power.ItemConsumes)
+            {
+                fighter.ItemsUsed[itemId] = fighter.ItemsUsed.GetValueOrDefault(itemId) + 1;
+            }
         }
         if (fighter is not null)
         {
@@ -50,7 +62,7 @@ public sealed partial class TableHub
                 throw new HubException("ABILITY_USED");
             }
         }
-        if (power.EaCost > 0 && fighter is { IsBoss: true })
+        if (power.EaCost > 0 && fighter is { MasterSide: true })
         {
             // Chefe: a EA é dele, no combate.
             if (power.EaCost > fighter.Ea)

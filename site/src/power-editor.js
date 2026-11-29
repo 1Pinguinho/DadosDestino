@@ -22,7 +22,7 @@ function el(tag, props = {}, ...children) {
   return element;
 }
 
-export const POWER_KINDS = ['physical', 'magic', 'pierce', 'recovery', 'summon'];
+export const POWER_KINDS = ['physical', 'magic', 'pierce', 'recovery', 'summon', 'buff'];
 const isAttack = (kind) => kind === 'physical' || kind === 'magic' || kind === 'pierce';
 
 // Status de uma habilidade (fichas antigas tinham só um, em statusId).
@@ -35,6 +35,7 @@ export function newPower(boss = false) {
     id: crypto.randomUUID().replaceAll('-', ''), name: '', kind: 'physical', notation: '', skill: 'luta',
     eaCost: 0, usesPerTurn: 0, cooldown: 0, maxUses: boss ? 0 : undefined, statusIds: [], tauntTurns: 1,
     recoverStat: 'hp', area: 'single', description: '', charge: false, phase2Only: false, summon: null,
+    buffSkill: '', buffBonus: 0, buffDamage: 0, buffActions: 0, buffTurns: 2,
   };
 }
 
@@ -121,11 +122,11 @@ export function powerCard(power, { sheet = null, boss = false, onChange = () => 
     onChange();
     redraw();
   });
-  const notationPlaceholder = power.kind === 'recovery' ? '2d8+2' : power.kind === 'summon' ? t('power.summonDice') : '2d6+3';
+  const notationPlaceholder = power.kind === 'buff' ? t('power.buffNoDice') : power.kind === 'recovery' ? '2d8+2' : power.kind === 'summon' ? t('power.summonDice') : '2d6+3';
   const top = el('div', { class: 'power-row' },
     text(power.name, 30, t('power.name'), (value) => { power.name = value; }),
     kind,
-    text(power.notation, 60, notationPlaceholder, (value) => { power.notation = value.replace(/\s+/g, ''); }, { spellcheck: false }),
+    power.kind === 'buff' ? null : text(power.notation, 60, notationPlaceholder, (value) => { power.notation = value.replace(/\s+/g, ''); }, { spellcheck: false }),
     remove);
 
   const details = [];
@@ -136,6 +137,17 @@ export function powerCard(power, { sheet = null, boss = false, onChange = () => 
       details.push(field('power.area', select([['single', t('power.area.single')], ['area', t('power.area.area')]],
         power.area || 'single', t('power.area'), (value) => { power.area = value; onChange(); })));
     }
+  }
+  if (power.kind === 'buff') {
+    // Buff: bônus numa perícia (ou todas), dano e ações a mais, por alguns turnos.
+    details.push(field('power.buffSkill', select([['', t('power.buffNoSkill')], ['*', t('power.buffAllSkills')], ...SKILLS.map(([id]) => [id, skillText(id)])],
+      power.buffSkill || '', t('power.buffSkill'), (value) => { power.buffSkill = value; onChange(); })));
+    details.push(field('power.buffBonus', number(power.buffBonus, -20, 20, (value) => { power.buffBonus = value; })));
+    details.push(field('power.buffDamage', number(power.buffDamage, -99, 99, (value) => { power.buffDamage = value; })));
+    details.push(field('power.buffActions', number(power.buffActions, 0, 3, (value) => { power.buffActions = value; })));
+    details.push(field('power.buffTurns', number(power.buffTurns ?? 2, 1, 10, (value) => { power.buffTurns = value; })));
+    details.push(field('power.area', select([['single', t('power.buffTarget.single')], ['area', t('power.buffTarget.area')]],
+      power.area || 'single', t('power.area'), (value) => { power.area = value; onChange(); })));
   }
   if (isAttack(power.kind)) {
     details.push(field('power.skill', select(SKILLS.map(([id]) => [id, skillText(id)]), power.skill || 'luta', t('power.skill'), (value) => { power.skill = value; onChange(); })));

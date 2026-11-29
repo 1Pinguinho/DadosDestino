@@ -82,6 +82,8 @@ public sealed class SavedRoom
     public string MasterNotes { get; set; } = string.Empty;
     // Sistema de ficha da mesa (só "abismo").
     public string System { get; set; } = "abismo";
+    // Combate pronto armado: entra sozinho no próximo combate.
+    public string? ArmedPresetId { get; set; }
     public DateTime UpdatedUtc { get; set; }
 }
 
@@ -114,9 +116,16 @@ public sealed class BossTemplate
     public List<Power> Powers { get; set; } = new();
     // Segunda fase (opcional): começa com a vida em X% ou menos.
     public BossPhase? Phase2 { get; set; }
+    // Aba do Escudo: "boss" (chefe), "enemy" (inimigo comum) ou "npc" (aliado dos jogadores).
+    public string Category { get; set; } = "boss";
+    // Inventário: poções, armas e consumíveis que dá para usar no combate.
+    public List<InventoryItem> Inventory { get; set; } = new();
+
+    public static readonly string[] Categories = { "boss", "enemy", "npc" };
+    public const int MaxTemplates = 150;
 
     public static List<BossTemplate> Normalize(List<BossTemplate>? bosses) =>
-        (bosses ?? new()).Where(boss => boss is not null).Take(60).Select(boss => new BossTemplate
+        (bosses ?? new()).Where(boss => boss is not null).Take(MaxTemplates).Select(boss => new BossTemplate
         {
             Id = boss.Id is { Length: > 0 and <= 40 } id && id.All(char.IsLetterOrDigit) ? id : Guid.NewGuid().ToString("N"),
             Name = Sheet.Clean(boss.Name, 30),
@@ -136,6 +145,10 @@ public sealed class BossTemplate
             WeaponStatusIds = Power.CleanStatuses(boss.WeaponStatusIds),
             WeaponTauntTurns = Math.Clamp(boss.WeaponTauntTurns, 1, 10),
             Phase2 = boss.Phase2 is { Enabled: true } phase ? phase.Normalized() : null,
+            Category = Categories.Contains(boss.Category) ? boss.Category : "boss",
+            Inventory = (boss.Inventory ?? new()).Where(item => item is not null).Take(InventoryItem.MaxItems)
+                .Select(item => item.Normalized()).Where(item => item.Name.Length > 0)
+                .GroupBy(item => item.Id).Select(group => group.First()).ToList(),
             WeaponType = Power.Kinds.Contains(boss.WeaponType) && boss.WeaponType != "recovery" ? boss.WeaponType : "physical",
             Skills = (boss.Skills ?? new())
                 .Where(pair => Sheet.SkillList.Any(skill => skill.Id == pair.Key))
@@ -143,7 +156,7 @@ public sealed class BossTemplate
                 .ToDictionary(pair => pair.Key, pair => Math.Clamp(pair.Value, -99, 99)),
             Powers = (boss.Powers ?? new()).Where(power => power is not null).Take(12)
                 .Select(power => power.Normalized())
-                .Where(power => power.Name.Length > 0 && power.Notation.Length > 0)
+                .Where(power => power.Name.Length > 0 && (power.Notation.Length > 0 || power.Kind == "buff"))
                 .GroupBy(power => power.Id).Select(group => group.First())
                 .ToList(),
         }).Where(boss => boss.Name.Length > 0).ToList();
@@ -181,4 +194,66 @@ public sealed class BossPhase
         DamageBonus = Math.Clamp(DamageBonus, -999, 999),
         Targeting = Targeting is "random" or "avoidWeak" or "mostDamage" ? Targeting : string.Empty,
     };
+}
+
+// Item do inventário de um chefe ou NPC. Poção: cura vida ou EA (gasta ao usar, uma por
+// turno, sem gastar a vez). Arma: ataque com o dado do item (não gasta). Consumível:
+// ataque que gasta ao usar (bomba, faca de arremesso). Outro: só anotação.
+public sealed class InventoryItem
+{
+    public const int MaxItems = 20;
+    public static readonly string[] Categories = { "potion", "weapon", "consumable", "other" };
+
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Category { get; set; } = "potion";
+    // Dado de dano (arma e consumível) ou de recuperação (poção), ex.: "2d6+2".
+    public string Notation { get; set; } = string.Empty;
+    public int Quantity { get; set; } = 1;
+    // Poção: "hp" ou "ea". Arma e consumível: tipo do dano.
+    public string RecoverStat { get; set; } = "hp";
+    public string DamageType { get; set; } = "physical";
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Usable => Category != "other" && Notation.Length > 0;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Consumes => Category is "potion" or "consumable";
+
+    public InventoryItem Normalized() => new()
+    {
+        Id = Id is { Length: > 0 and <= 40 } id && id.All(char.IsAsciiLetterOrDigit) ? id : Guid.NewGuid().ToString("N"),
+        Name = Sheet.Clean(Name, 30),
+        Category = Categories.Contains(Category) ? Category : "other",
+        Notation = Sheet.Clean((Notation ?? string.Empty).Replace(" ", string.Empty), 40),
+        Quantity = Math.Clamp(Quantity, 0, 99),
+        RecoverStat = RecoverStat == "ea" ? "ea" : "hp",
+        DamageType = DamageType is "magic" or "pierce" ? DamageType : "physical",
+    };
+}
+
+// Combate pronto: chefes, inimigos e NPCs (com quantidade) que entram sozinhos quando o
+// combate começa (se estiver armado na mesa). Fica na conta do mestre.
+public sealed class CombatPreset
+{
+    public const int MaxPresets = 30;
+
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public List<PresetEntry> Entries { get; set; } = new();
+
+    public static List<CombatPreset> Normalize(List<CombatPreset>? presets) =>
+        (presets ?? new()).Where(preset => preset is not null).Take(MaxPresets).Select(preset => new CombatPreset
+        {
+            Id = preset.Id is { Length: > 0 and <= 40 } id && id.All(char.IsAsciiLetterOrDigit) ? id : Guid.NewGuid().ToString("N"),
+            Name = Sheet.Clean(preset.Name, 40),
+            Entries = (preset.Entries ?? new()).Where(entry => entry is not null && entry.TemplateId is { Length: > 0 and <= 40 })
+                .GroupBy(entry => entry.TemplateId).Select(group => new PresetEntry { TemplateId = group.Key, Count = Math.Clamp(group.First().Count, 1, 6) })
+                .Take(12).ToList(),
+        }).Where(preset => preset.Name.Length > 0).GroupBy(preset => preset.Id).Select(group => group.First()).ToList();
+}
+
+public sealed class PresetEntry
+{
+    public string TemplateId { get; set; } = string.Empty;
+    public int Count { get; set; } = 1;
 }

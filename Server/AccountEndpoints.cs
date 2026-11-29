@@ -91,7 +91,7 @@ public static class AccountEndpoints
             {
                 return Unauthorized();
             }
-            var body = await ReadBody(context, 128 * 1024);
+            var body = await ReadBody(context, 512 * 1024);
             List<BossTemplate>? bosses;
             try
             {
@@ -102,6 +102,29 @@ public static class AccountEndpoints
                 bosses = null;
             }
             return bosses is null ? Error("INVALID_REQUEST") : Results.Json(store.SaveBosses(account.Id, bosses), AccountStore.Json);
+        });
+
+        // Combates prontos do mestre (aba Escudo).
+        app.MapGet("/api/account/presets", (HttpContext context) =>
+            store.Resolve(Token(context)) is { } account ? Results.Json(store.Presets(account.Id), AccountStore.Json) : Unauthorized());
+
+        app.MapPut("/api/account/presets", async (HttpContext context) =>
+        {
+            if (store.Resolve(Token(context)) is not { } account)
+            {
+                return Unauthorized();
+            }
+            var body = await ReadBody(context, 64 * 1024);
+            List<CombatPreset>? presets;
+            try
+            {
+                presets = body is null ? null : System.Text.Json.JsonSerializer.Deserialize<List<CombatPreset>>(body, AccountStore.Json);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                presets = null;
+            }
+            return presets is null ? Error("INVALID_REQUEST") : Results.Json(store.SavePresets(account.Id, presets), AccountStore.Json);
         });
 
         // Muda HP, EA ou San atual na mão (ex.: "Recuperei 10 de HP" ou corrigir um valor).

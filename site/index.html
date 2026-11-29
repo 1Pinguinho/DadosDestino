@@ -26,6 +26,13 @@
       <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></symbol>
       <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3 10 14" /><path d="M21 3 14.5 21l-4.5-7-7-4.5Z" /></symbol>
       <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0" /><path d="M9 9.5h.01M15 9.5h.01" /></symbol>
+      <symbol id="i-crown" viewBox="0 0 24 24"><path d="M3.5 8.5 8 12l4-6.5 4 6.5 4.5-3.5L19 18.5H5Z" /><path d="M5.5 21h13" /></symbol>
+      <symbol id="i-sword" viewBox="0 0 24 24"><path d="M20.5 3.5 20 7 10 17l-3-3L17 4Z" /><path d="M5.5 12.5l6 6" /><path d="M8 16 4 20" /><path d="M3.5 18.5l2 2" /></symbol>
+      <symbol id="i-ally" viewBox="0 0 24 24"><path d="M12 3 19 6v5.5c0 4.6-3 8-7 9.5-4-1.5-7-4.9-7-9.5V6Z" /><path d="M12 8.5v7M8.5 12h7" /></symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3c.6 4.8 2.2 6.4 7 7-4.8.6-6.4 2.2-7 7-.6-4.8-2.2-6.4-7-7 4.8-.6 6.4-2.2 7-7Z" /><path d="M19 16.5c.2 1.4.6 1.8 2 2-1.4.2-1.8.6-2 2-.2-1.4-.6-1.8-2-2 1.4-.2 1.8-.6 2-2Z" /></symbol>
+      <symbol id="i-potion" viewBox="0 0 24 24"><path d="M9.5 3h5M10.5 3v5.2L6 15.3A3.6 3.6 0 0 0 9.1 21h5.8a3.6 3.6 0 0 0 3.1-5.7l-4.5-7.1V3" /><path d="M7.4 14.5h9.2" /></symbol>
+      <symbol id="i-bomb" viewBox="0 0 24 24"><circle cx="10.5" cy="14" r="6.5" /><path d="M15.2 9.3 17.5 7" /><path d="M18.5 3.5v1.5M21 6h-1.5M20.3 4.2l-1 1" /></symbol>
+      <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V3.5" /><path d="M5 4h12l-2.5 4.5L17 13H5" /></symbol>
     </svg>
 
     <!-- Barra de título do app (só aparece dentro do app; a do Windows fica escondida) -->
@@ -364,9 +371,8 @@
             </div>
           </div>
           <div id="combat-summary-box" class="combat-summary-box" hidden></div>
-          <div id="combat-bar" class="combat-bar" role="region" data-i18n-aria="combat.title" hidden></div>
           <section id="boss-section" class="boss-section" hidden>
-            <span class="field-label" data-i18n="table.bosses">CHEFES</span>
+            <span class="field-label" data-i18n="table.bosses">INIMIGOS</span>
             <div id="boss-seats" class="party-seats boss-seats"></div>
           </section>
           <span id="players-label" class="field-label players-label" data-i18n="table.players">JOGADORES</span>
@@ -377,7 +383,27 @@
           <p id="spectator-note" class="spectator-note" data-i18n="room.watching" hidden></p>
           <div id="blind-requests" class="blind-requests" hidden></div>
           <form id="roll-form" class="roll-form">
-            <label class="field-label" for="notation" data-i18n="roller.notation">NOTAÇÃO</label>
+            <div class="notation-head">
+              <label class="field-label" for="notation" data-i18n="roller.notation">NOTAÇÃO</label>
+              <details id="notation-help" class="notation-help">
+                <summary data-i18n-aria="guide.title" data-i18n-title="guide.title"><span aria-hidden="true">?</span> <span data-i18n="guide.open">COMO ESCREVER</span></summary>
+          <aside class="notation-guide" aria-labelledby="guide-title">
+            <p id="guide-title" class="chapter" data-i18n="guide.title">COMO ESCREVER OS DADOS</p>
+            <dl class="guide-list">
+              <div><dt><button type="button" data-example="1d20">1d20</button></dt><dd data-i18n="guide.basic">Um dado de 20 lados. O número antes do "d" é a quantidade.</dd></div>
+              <div><dt><button type="button" data-example="3d6+2">3d6+2</button></dt><dd data-i18n="guide.modifier">Soma ou subtrai um valor do total.</dd></div>
+              <div><dt><button type="button" data-example="2d20kh1">2d20kh1</button></dt><dd data-i18n="guide.kh">Vantagem: rola 2 e fica com o maior (kh = keep highest).</dd></div>
+              <div><dt><button type="button" data-example="2d20kl1">2d20kl1</button></dt><dd data-i18n="guide.kl">Desvantagem: rola 2 e fica com o menor (kl = keep lowest).</dd></div>
+              <div><dt><button type="button" data-example="4d6dl1">4d6dl1</button></dt><dd data-i18n="guide.dl">Descarta o menor (dl = drop lowest). Bom para atributos.</dd></div>
+              <div><dt><button type="button" data-example="1d6!">1d6!</button></dt><dd data-i18n="guide.explode">Explosivo: tirou o máximo, rola de novo e soma.</dd></div>
+              <div><dt><button type="button" data-example="1d10r&lt;3">1d10r&lt;3</button></dt><dd data-i18n="guide.reroll">Rola de novo resultados menores que 3.</dd></div>
+              <div><dt><button type="button" data-example="1d%">1d%</button></dt><dd data-i18n="guide.percent">Percentual, de 1 a 100 (igual a 1d100).</dd></div>
+              <div><dt><button type="button" data-example="4dF">4dF</button></dt><dd data-i18n="guide.fate">Dados Fate: cada um dá −, 0 ou +.</dd></div>
+            </dl>
+            <p class="field-hint" data-i18n="guide.tip">Clique num exemplo para usá-lo.</p>
+          </aside>
+              </details>
+            </div>
             <div class="notation-row">
               <input id="notation" name="notation" type="text" value="1d20" maxlength="120" autocomplete="off" spellcheck="false" aria-describedby="roll-feedback" />
               <button class="roll-button" type="submit"><span aria-hidden="true">✳</span> <b data-i18n="roller.roll">Rolar</b></button>
@@ -469,21 +495,7 @@
             </div>
           </form>
 
-          <aside class="notation-guide" aria-labelledby="guide-title">
-            <p id="guide-title" class="chapter" data-i18n="guide.title">COMO ESCREVER OS DADOS</p>
-            <dl class="guide-list">
-              <div><dt><button type="button" data-example="1d20">1d20</button></dt><dd data-i18n="guide.basic">Um dado de 20 lados. O número antes do "d" é a quantidade.</dd></div>
-              <div><dt><button type="button" data-example="3d6+2">3d6+2</button></dt><dd data-i18n="guide.modifier">Soma ou subtrai um valor do total.</dd></div>
-              <div><dt><button type="button" data-example="2d20kh1">2d20kh1</button></dt><dd data-i18n="guide.kh">Vantagem: rola 2 e fica com o maior (kh = keep highest).</dd></div>
-              <div><dt><button type="button" data-example="2d20kl1">2d20kl1</button></dt><dd data-i18n="guide.kl">Desvantagem: rola 2 e fica com o menor (kl = keep lowest).</dd></div>
-              <div><dt><button type="button" data-example="4d6dl1">4d6dl1</button></dt><dd data-i18n="guide.dl">Descarta o menor (dl = drop lowest). Bom para atributos.</dd></div>
-              <div><dt><button type="button" data-example="1d6!">1d6!</button></dt><dd data-i18n="guide.explode">Explosivo: tirou o máximo, rola de novo e soma.</dd></div>
-              <div><dt><button type="button" data-example="1d10r&lt;3">1d10r&lt;3</button></dt><dd data-i18n="guide.reroll">Rola de novo resultados menores que 3.</dd></div>
-              <div><dt><button type="button" data-example="1d%">1d%</button></dt><dd data-i18n="guide.percent">Percentual, de 1 a 100 (igual a 1d100).</dd></div>
-              <div><dt><button type="button" data-example="4dF">4dF</button></dt><dd data-i18n="guide.fate">Dados Fate: cada um dá −, 0 ou +.</dd></div>
-            </dl>
-            <p class="field-hint" data-i18n="guide.tip">Clique num exemplo para usá-lo.</p>
-          </aside>
+          <div id="combat-bar" class="combat-bar" role="region" data-i18n-aria="combat.title" hidden></div>
 
           <div class="footer-note"><span data-i18n="roller.footerLeft">FEITO PARA A MESA</span><span class="footer-sigil">✳</span><span data-i18n="roller.footerRight">QUE A SORTE ESTEJA CONTIGO</span></div>
         </section>

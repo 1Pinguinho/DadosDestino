@@ -331,6 +331,25 @@ public sealed class AccountStore
         return clean;
     }
 
+    // Combates prontos do mestre (conjuntos de chefes, inimigos e NPCs).
+    public List<CombatPreset> Presets(string accountId)
+    {
+        lock (gate)
+        {
+            return CombatPreset.Normalize(ReadJson<List<CombatPreset>>(Path.Combine(folder, accountId, "combates.json")));
+        }
+    }
+
+    public List<CombatPreset> SavePresets(string accountId, List<CombatPreset>? presets)
+    {
+        var clean = CombatPreset.Normalize(presets);
+        lock (gate)
+        {
+            WriteAtomic(Path.Combine(AccountFolder(accountId), "combates.json"), JsonSerializer.SerializeToUtf8Bytes(clean, Json));
+        }
+        return clean;
+    }
+
     // Resumo da ficha ativa para a mesa (barras de HP e EA), sem copiar o documento todo.
     public SheetStatus? Status(string accountId)
     {

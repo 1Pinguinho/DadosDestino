@@ -47,6 +47,8 @@ public sealed partial class TableHub
             // Arma: rola o dado de dano dela (como as habilidades).
             combat.AbilityNotation = current.WeaponDice.Length > 0 ? current.WeaponDice : "0";
         }
+        // Buff de perícia: entra no total do ataque.
+        total += SkillBuff(current, power?.Skill ?? (type switch { "magic" => "magia", "pierce" => "pontaria", _ => "luta" }));
         combat.TargetId = target.Id;
         combat.AttackType = type;
         combat.DefenseSkill = power?.DefenseSkill;
@@ -85,6 +87,7 @@ public sealed partial class TableHub
     // rola a defesa: não passou = dano inteiro e status; passou = metade; 20 natural = 1/4.
     private static void StartAreaAttack(RoomState room, CombatState combat, Fighter current, List<Fighter> targets, Power power, int total, int? natural)
     {
+        total += SkillBuff(current, power.Skill);
         combat.ResetAction();
         combat.AbilityName = power.Name;
         combat.AbilityNotation = power.Notation;
@@ -114,6 +117,7 @@ public sealed partial class TableHub
 
     private static void ResolveAreaDefense(RoomState room, CombatState combat, Fighter defender, int total, int? natural)
     {
+        total += SkillBuff(defender, combat.DefenseSkill ?? "reflexos");
         var entry = combat.AreaTargets.First(area => area.Id == defender.Id);
         entry.Defense = total;
         entry.Fraction = natural == 20 ? 0.25 : total >= combat.AttackTotal ? 0.5 : 1;
@@ -148,6 +152,7 @@ public sealed partial class TableHub
     // (empate é da defesa).
     private static void ResolveDefense(RoomState room, CombatState combat, Fighter target, int total, int? natural)
     {
+        total += SkillBuff(target, combat.DefenseSkill ?? "reflexos");
         var current = combat.Current!;
         combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
         if (natural == 20)
@@ -187,6 +192,8 @@ public sealed partial class TableHub
     {
         var current = combat.Current!;
         var type = combat.AttackType;
+        // Buff de dano de quem ataca.
+        raw = Math.Max(0, raw + DamageBuff(current));
         // Segunda fase do chefe: bônus de dano.
         if (current.Phase == 2 && current.Phase2 is { } phase)
         {
@@ -312,12 +319,15 @@ public sealed partial class TableHub
 
     // ---------- chefe a partir do modelo ----------
 
-    private static Fighter FighterFromTemplate(BossTemplate template)
+    private static Fighter FighterFromTemplate(BossTemplate template, string nameSuffix = "")
     {
         var fighter = new Fighter
         {
             Id = Guid.NewGuid().ToString("N")[..12],
-            IsBoss = true,
+            NameSuffix = nameSuffix,
+            Category = template.Category,
+            IsBoss = template.Category != "npc",
+            IsNpc = template.Category == "npc",
             TemplateId = template.Id,
             Hp = template.Hp,
             Ea = template.Ea,
@@ -330,7 +340,7 @@ public sealed partial class TableHub
     // Edição ao vivo: troca tudo menos a vida e a EA atuais (e o que já foi usado).
     private static void ApplyTemplate(Fighter fighter, BossTemplate template)
     {
-        fighter.Name = template.Name;
+        fighter.Name = template.Name + fighter.NameSuffix;
         fighter.HpMax = template.Hp;
         fighter.EaMax = template.Ea;
         fighter.ReflexBonus = template.ReflexBonus;
@@ -345,7 +355,8 @@ public sealed partial class TableHub
         fighter.Phase2 = template.Phase2;
         fighter.WeaponType = template.WeaponType;
         fighter.Skills = new Dictionary<string, int>(template.Skills, StringComparer.Ordinal);
-        fighter.Powers = template.Powers.Select(power => power.Normalized()).ToList();
+        fighter.Powers = template.Powers.Select(power => power.Normalized()).Concat(ItemPowers(template.Inventory)).ToList();
+        fighter.ItemStock = template.Inventory.Where(item => item.Usable).ToDictionary(item => item.Id, item => item.Quantity, StringComparer.Ordinal);
     }
 
     private static BossTemplate? MasterTemplate(RoomState room, string templateId) =>
@@ -372,7 +383,7 @@ public sealed partial class TableHub
     public Task SetBossAuto(string fighterId, bool auto) => MasterCombat((_, combat) =>
     {
         var fighter = FindFighter(combat, fighterId);
-        if (!fighter.IsBoss)
+        if (!fighter.MasterSide)
         {
             throw new HubException("INVALID_REQUEST");
         }
@@ -383,17 +394,18 @@ public sealed partial class TableHub
     public Task SetBossTargeting(string fighterId, string mode) => MasterCombat((_, combat) =>
     {
         var fighter = FindFighter(combat, fighterId);
-        if (!fighter.IsBoss || !TargetModes.Contains(mode))
+        if (!fighter.MasterSide || !TargetModes.Contains(mode))
         {
             throw new HubException("INVALID_REQUEST");
         }
         fighter.Targeting = mode;
     });
 
-    // Cura do chefe controlado pelo mestre (o servidor rola).
-    public Task BossRecover(string powerId) => TurnAction((room, combat, current, actor) =>
+    // Cura (habilidade ou poção do inventário) do chefe ou NPC controlado pelo mestre: o
+    // servidor rola. Sem alvo, cura quem usa; o NPC pode curar um jogador ou outro aliado.
+    public Task BossRecover(string powerId, string? targetId) => TurnAction((room, combat, current, actor) =>
     {
-        if (!current.IsBoss || combat.Step != "act")
+        if (!current.MasterSide || combat.Step != "act")
         {
             throw new HubException("WRONG_STEP");
         }
@@ -402,27 +414,62 @@ public sealed partial class TableHub
         {
             throw new HubException("INVALID_REQUEST");
         }
-        BossHeal(room, combat, current, power);
+        var target = string.IsNullOrEmpty(targetId) ? current : FindFighter(combat, targetId);
+        if (target.IsBoss != current.IsBoss || target.Dead || (target.LocalHp && target.Hp <= 0))
+        {
+            throw new HubException("TARGET_UNAVAILABLE");
+        }
+        BossHeal(room, combat, current, power, target);
     });
 
-    private static void BossHeal(RoomState room, CombatState combat, Fighter boss, Power power)
+    private static void BossHeal(RoomState room, CombatState combat, Fighter boss, Power power, Fighter? target = null)
     {
+        target ??= boss;
+        var potion = power.ItemId is not null;
+        if (potion && boss.PotionUsed)
+        {
+            throw new HubException("POTION_USED");
+        }
         UsePower(room, combat, boss, null, power.Id, new List<string>());
         var amount = BossRoll(room, boss, power.Notation, "ability", label: power.Name, recoverStat: power.RecoverStat).Total;
-        int before;
-        if (power.RecoverStat == "ea")
+        if (target.LocalHp)
         {
-            before = boss.Ea;
-            boss.Ea = Math.Min(boss.EaMax, boss.Ea + amount);
-            amount = boss.Ea - before;
+            if (power.RecoverStat == "ea")
+            {
+                var before = target.Ea;
+                target.Ea = Math.Min(target.EaMax, target.Ea + amount);
+                amount = target.Ea - before;
+            }
+            else
+            {
+                var before = target.Hp;
+                target.Hp = Math.Min(target.HpMax, target.Hp + amount);
+                amount = target.Hp - before;
+            }
         }
-        else
+        else if (TryAccount(room, target) is { } accountId)
         {
-            before = boss.Hp;
-            boss.Hp = Math.Min(boss.HpMax, boss.Hp + amount);
-            amount = boss.Hp - before;
+            int before = 0, after = 0;
+            AccountStore.Instance.ChangeStatus(accountId, null, power.RecoverStat, (current, max) =>
+            {
+                before = current;
+                // Caído: a cura sobe a vida só até 0 (diminui a DT, mas não levanta).
+                var ceiling = power.RecoverStat == "hp" && current <= 0 ? 0 : max;
+                after = Math.Max(current, Math.Min(ceiling, current + amount));
+                return after;
+            });
+            amount = after - before;
+            combat.ChangedAccounts.Add(accountId);
         }
-        combat.LastEvent = new CombatEvent("power", boss.Id, null, amount) { AbilityName = power.Name };
+        combat.LastEvent = new CombatEvent("power", boss.Id, target == boss ? null : target.Id, amount) { AbilityName = power.Name };
+        if (potion)
+        {
+            // Poção: uma por turno, sem gastar a vez.
+            boss.PotionUsed = true;
+            combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+            combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
+            return;
+        }
         EndAction(combat, room);
     }
 
@@ -431,6 +478,7 @@ public sealed partial class TableHub
     private static bool CanUse(Fighter boss, Power power) =>
         (!power.Phase2Only || boss.Phase == 2)
         && power.EaCost <= boss.Ea
+        && !(power.ItemId is { } itemId && (boss.ItemsLeft(itemId) <= 0 || (power.Kind == "recovery" && boss.PotionUsed)))
         && !(boss.PowerCooldowns.TryGetValue(power.Id, out var left) && left > 0)
         && !(power.UsesPerTurn > 0 && boss.PowerUses.GetValueOrDefault(power.Id) >= power.UsesPerTurn)
         && !(power.MaxUses > 0 && boss.PowerTotalUses.GetValueOrDefault(power.Id) >= power.MaxUses);
@@ -445,7 +493,7 @@ public sealed partial class TableHub
         if (combat.Phase == "initiative")
         {
             var rolled = false;
-            foreach (var boss in combat.Fighters.Where(fighter => fighter.IsBoss && fighter.Auto && fighter.Initiative is null))
+            foreach (var boss in combat.Fighters.Where(fighter => fighter.MasterSide && fighter.Auto && fighter.Initiative is null))
             {
                 var (initiative, initiativeNatural) = BossRoll(room, boss, "1d20", "initiative");
                 boss.Initiative = initiative;
@@ -496,7 +544,7 @@ public sealed partial class TableHub
                 BossRoll(room, counter, counter.WeaponDice.Length > 0 ? counter.WeaponDice : "0", "damage", counter.WeaponType).Total);
             return true;
         }
-        if (!current.IsBoss || !current.Auto)
+        if (!current.MasterSide || !current.Auto)
         {
             return false;
         }
@@ -538,12 +586,24 @@ public sealed partial class TableHub
             return;
         }
         var usable = boss.Powers.Where(power => CanUse(boss, power)).ToList();
+        // NPC: se tem cura de vida, sempre cura quem está com a vida muito baixa.
+        if (boss.IsNpc && usable.FirstOrDefault(power => power.Kind == "recovery" && power.RecoverStat == "hp") is { } allyHeal
+            && WeakestAlly(room, combat, boss) is { } ally)
+        {
+            BossHeal(room, combat, boss, allyHeal, ally);
+            return;
+        }
         // Machucado: se tem cura disponível, se cura antes de atacar.
         var heal = usable.FirstOrDefault(power => power.Kind == "recovery"
             && (power.RecoverStat == "ea" ? boss.Ea * 2 < boss.EaMax : boss.Hp * 2 < boss.HpMax));
         if (heal is not null)
         {
             BossHeal(room, combat, boss, heal);
+            return;
+        }
+        // Buff que ainda não está ativo: às vezes usa antes de atacar.
+        if (AutoBuff(room, combat, boss, usable))
+        {
             return;
         }
         // Invocação: sem summons vivos, invoca; com alguns, de vez em quando.
@@ -606,12 +666,12 @@ public sealed partial class TableHub
     }
 
     // Defesas que o servidor rola sozinho: chefe no automático e qualquer summon.
-    private static bool AutoDefender(Fighter fighter) => fighter.IsSummon || (fighter.IsBoss && fighter.Auto);
+    private static bool AutoDefender(Fighter fighter) => fighter.IsSummon || (fighter.MasterSide && fighter.Auto);
 
     // Chefe entrou na segunda fase (vida na porcentagem do modelo ou menos).
     private static void CheckPhase(CombatState combat, Fighter boss)
     {
-        if (boss is not { IsBoss: true, IsSummon: false, Phase: 1, Phase2: { } phase } || boss.HpMax <= 0 || boss.Hp <= 0)
+        if (boss is not { MasterSide: true, IsSummon: false, Phase: 1, Phase2: { } phase } || boss.HpMax <= 0 || boss.Hp <= 0)
         {
             return;
         }
@@ -674,7 +734,8 @@ public sealed partial class TableHub
         boss.Powers.Select(power => new BossPowerView(power.Id, power.Name, power.Kind, power.Notation, power.Skill, power.EaCost, power.UsesPerTurn,
             power.Cooldown, power.MaxUses, power.StatusIds.ToArray(), power.RecoverStat, boss.PowerTotalUses.GetValueOrDefault(power.Id),
             boss.PowerUses.GetValueOrDefault(power.Id), boss.PowerCooldowns.GetValueOrDefault(power.Id), power.DefenseSkill, power.Description,
-            power.Area, power.TauntTurns)).ToArray(),
+            power.Area, power.TauntTurns, power.ItemId is null ? null : power.ItemConsumes ? (power.Kind == "recovery" ? "potion" : "consumable") : "weapon",
+            power.ItemId is { } itemId ? boss.ItemsLeft(itemId) : null)).ToArray(),
         boss.Auto, boss.Targeting, boss.TemplateId, boss.Immunities.ToArray(), boss.WeaponStatusIds.ToArray(), boss.WeaponTauntTurns);
 
     // Rolagem simples do lado do servidor (ex.: "2d6+3", "1d8-1+2"). Inválida = 0.
@@ -764,7 +825,7 @@ public sealed partial class TableHub
 
 public sealed record BossPowerView(string Id, string Name, string Kind, string Notation, string Skill, int EaCost, int UsesPerTurn,
     int Cooldown, int MaxUses, IReadOnlyList<string> StatusIds, string RecoverStat, int UsedTotal, int UsedThisTurn, int CooldownLeft,
-    string? DefenseSkill, string Description, string Area, int TauntTurns);
+    string? DefenseSkill, string Description, string Area, int TauntTurns, string? ItemCategory, int? ItemsLeft);
 
 // Só o mestre recebe: detalhes do chefe (arma, perícias, habilidades, EA, automático).
 public sealed record BossView(int Ea, int EaMax, int Actions, int ActionsLeft, string WeaponName, string WeaponDice, string WeaponType,

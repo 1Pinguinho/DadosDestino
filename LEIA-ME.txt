@@ -25,7 +25,11 @@ faixa de combate diz o que fazer em cada passo. 20 natural é crítico; 20 na de
 contra-ataque. As habilidades da ficha aparecem no rolador.
 Fichas: Abismo, o sistema do grupo. Habilidades podem ser ataques em área, aplicar vários
 status (inclusive Provocar) e invocar summons.
-O mestre tem a aba "Escudo": testes às cegas, trilha ambiente, chefes prontos e notas secretas.
+O mestre tem a aba "Escudo": testes às cegas, trilha ambiente, chefes, inimigos e NPCs
+(aliados) prontos, com inventário, combate pronto (entra sozinho ao iniciar o combate) e
+notas secretas. Habilidades de buff dão bônus de perícia, dano ou ações por alguns turnos.
+No combate, clique na mesa de quem você quer atacar; sem inimigos de pé, ele termina sozinho
+em 30 segundos.
 Chefes prontos têm arma, perícias, habilidades e várias ações por turno, e podem lutar
 sozinhos (combate automático), que o mestre liga e desliga quando quiser.
 
