@@ -5,6 +5,13 @@
 import { t } from './i18n.js';
 import { api, currentAccount, onAccountChange } from './account.js';
 import { newPower, powerCard, powerStatuses } from './power-editor.js';
+import { icon } from './icons.js';
+
+// Ícone de cada seção da ficha.
+const FOLD_ICONS = {
+  'power.title': 'spark', 'sheet.skills': 'sword', 'sheet.resistances': 'ally', 'sheet.basics': 'bolt',
+  'sheet.listsTitle': 'potion', 'sheet.quickRolls': 'flag',
+};
 
 export { powerStatuses };
 
@@ -251,7 +258,9 @@ export function initSheet() {
 
   function fold(key, open, ...content) {
     const details = el('details', { class: 'sheet-fold', open });
-    details.append(el('summary', { text: t(key) }), el('div', { class: 'sheet-fold-body' }, ...content));
+    const mark = FOLD_ICONS[key];
+    details.append(el('summary', {}, mark ? el('span', { class: 'sheet-fold-icon', 'aria-hidden': 'true' }, icon(mark)) : null, t(key)),
+      el('div', { class: 'sheet-fold-body' }, ...content));
     return details;
   }
 
@@ -379,7 +388,12 @@ export function initSheet() {
       field('sheet.name', nameInput),
       field('sheet.age', textInput(sheet.age, change((value) => { sheet.age = value; }), { max: 20 })),
       field('sheet.level', numberInput(sheet.level, change((value) => { sheet.level = value; }), { min: 0, max: 999 })),
-      field('sheet.race', textInput(sheet.race, change((value) => { sheet.race = value; }), { max: 40 })));
+      field('sheet.race', textInput(sheet.race, change((value) => { sheet.race = value; }), { max: 40 })),
+      // Iniciativa em destaque: é o que o botão "Rolar iniciativa" do combate usa.
+      el('label', { class: 'sheet-field sheet-initiative' },
+        el('span', {}, icon('bolt'), sheetLabel(sheet, 'sheet.initiative')),
+        textInput(sheet.initiative, change((value) => { sheet.initiative = value; }), { max: 30, placeholder: '1d20+3' }),
+        el('small', { text: t('sheet.initiativeHint') })));
 
     // Status: máxima, atual (vai direto ao servidor), perdida (calculada) e outros.
     const statusTable = el('div', { class: 'sheet-card sheet-status' },
@@ -471,8 +485,7 @@ export function initSheet() {
     const basics = el('div', { class: 'sheet-grid' },
       field('sheet.elements', textInput(sheet.elements, change((value) => { sheet.elements = value; }), { max: 80 }), sheet),
       field('sheet.extraElements', textInput(sheet.extraElements, change((value) => { sheet.extraElements = value; }), { max: 80 }), sheet),
-      field('sheet.abilityPoints', numberInput(sheet.abilityPoints, change((value) => { sheet.abilityPoints = value; }), { min: -999, max: 999 }), sheet),
-      field('sheet.initiative', textInput(sheet.initiative, change((value) => { sheet.initiative = value; }), { max: 30, placeholder: '1d20+3' }), sheet));
+      field('sheet.abilityPoints', numberInput(sheet.abilityPoints, change((value) => { sheet.abilityPoints = value; }), { min: -999, max: 999 }), sheet));
     view.append(fold('sheet.resistances', false, resist), fold('sheet.basics', false, basics));
 
     // Listas livres.

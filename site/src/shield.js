@@ -5,7 +5,7 @@ import { t, errorText } from './i18n.js';
 import { api, currentAccount, onAccountChange } from './account.js';
 import { SKILLS } from './sheet.js';
 import { STATUS_ICONS } from './combat.js';
-import { newPower, powerCard, statusPicker } from './power-editor.js';
+import { newPower, powerCard, statusPicker, statusChips } from './power-editor.js';
 import { AMBIENT_SCENES } from './ambient.js';
 import { icon, KIND_ICONS } from './icons.js';
 
@@ -309,15 +309,8 @@ export function initShield({ manager }) {
     const weaponDamage = field('boss.weaponDice', 'text', editing.weaponDice || (editing.weaponDamage ? String(editing.weaponDamage) : ''), { maxLength: 40, placeholder: '2d8+4', spellcheck: false });
     // Imunidades: status de dano que não pegam neste chefe.
     editing.immunities ||= [];
-    const immunities = el('div', { class: 'boss-immunities' }, ...Object.keys(STATUS_ICONS).map((id) => {
-      const box = el('input', { type: 'checkbox', checked: editing.immunities.includes(id) });
-      box.addEventListener('change', () => {
-        editing.immunities = box.checked
-          ? [...new Set([...editing.immunities, id])]
-          : editing.immunities.filter((item) => item !== id);
-      });
-      return el('label', { class: 'boss-immunity' }, box, el('span', { text: `${STATUS_ICONS[id]} ${t(`status.${id}`)}` }));
-    }));
+    const immunities = statusChips(Object.keys(STATUS_ICONS), editing.immunities, (ids) => { editing.immunities = ids; });
+    immunities.classList.add('is-immunities');
     const weaponType = choose(['physical', 'magic', 'pierce'].map((id) => [id, t(`kind.${id}`)]), editing.weaponType || 'physical', t('boss.weaponType'));
     const note = el('textarea', { maxLength: 300, rows: 2, value: editing.note || '', placeholder: t('shield.bossNote'), 'aria-label': t('shield.bossNote') });
 

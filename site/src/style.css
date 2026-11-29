@@ -1365,3 +1365,87 @@ html.reduce-motion .seat-weather { display: none; }
   .roller.has-combat { grid-template-columns: minmax(0, 1fr); }
   .roller.has-combat > .combat-bar { grid-column: 1; grid-row: 1; position: static; max-height: none; margin: 0 0 18px; }
 }
+
+/* ---------- 2.9.1: editores mais limpos (ficha e Escudo) ---------- */
+/* Cores de cada status (ícones e chips). */
+[data-status='queimando'] { --status-color: #ff8a3d; }
+[data-status='chamaInfernal'] { --status-color: #ff5a4a; }
+[data-status='sangrando'] { --status-color: #e5484d; }
+[data-status='hemorragia'] { --status-color: #c2304f; }
+[data-status='envenenado'] { --status-color: #7ccf5a; }
+[data-status='corroido'] { --status-color: #b8d64a; }
+[data-status='eletrocutado'] { --status-color: #f3d34a; }
+[data-status='congelamento'] { --status-color: #6fd3f0; }
+[data-status='necrose'] { --status-color: #c9c2d6; }
+[data-status='sobrecarga'] { --status-color: #b48cf0; }
+[data-status='deterioracao'] { --status-color: #8b6bc7; }
+[data-status='ruptura'] { --status-color: #5d8ff0; }
+[data-status='provocar'] { --status-color: #f0b464; }
+.status-icon { width: 14px; height: 14px; color: var(--status-color, currentColor); stroke-width: 1.9; }
+
+/* Chips de status: ligam e desligam com um clique. */
+.status-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.status-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px 0 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--field); color: var(--muted); cursor: pointer; font: 11px var(--serif); transition: border-color .15s, background .15s, color .15s; }
+.status-chip:hover { border-color: color-mix(in srgb, var(--status-color) 55%, var(--line)); color: var(--ink); }
+.status-chip[aria-pressed='true'] { border-color: var(--status-color); background: color-mix(in srgb, var(--status-color) 16%, var(--field)); color: var(--ink); }
+.status-chip[aria-pressed='false'] .status-icon { opacity: .7; }
+.status-chips.is-immunities .status-chip[aria-pressed='true'] { background-image: linear-gradient(135deg, transparent 46%, color-mix(in srgb, var(--status-color) 45%, transparent) 47%, color-mix(in srgb, var(--status-color) 45%, transparent) 53%, transparent 54%); }
+.status-badge .status-icon { width: 13px; height: 13px; vertical-align: -2px; }
+.status-badge { display: inline-flex; align-items: center; gap: 1px; }
+
+/* Cartão de habilidade: o mesmo visual na ficha e no Escudo. */
+.power-card { gap: 8px; padding: 12px; }
+.power-card[data-kind='pierce'] { border-left-color: #f0b464; }
+.power-card[data-kind='summon'] { border-left-color: #b48cf0; }
+.power-card[data-kind='buff'] { border-left-color: #f3d34a; }
+.power-row.power-top { display: flex; align-items: center; gap: 6px; }
+.power-top > input[type='text'] { flex: 1.3 1 0; }
+.power-top > select { flex: 0 1 160px; }
+.power-top > input[type='text'] + select + input[type='text'] { flex: 1 1 0; }
+.power-kind-icon { display: grid; place-items: center; flex: 0 0 30px; width: 30px; height: 30px; border-radius: 4px; background: var(--field); color: #e0646e; }
+.power-kind-icon[data-kind='magic'] { color: #78b4f0; }
+.power-kind-icon[data-kind='recovery'] { color: #64c88c; }
+.power-kind-icon[data-kind='pierce'] { color: #f0b464; }
+.power-kind-icon[data-kind='summon'] { color: #b48cf0; }
+.power-kind-icon[data-kind='buff'] { color: #f3d34a; }
+.power-kind-icon .icon { width: 16px; height: 16px; }
+.power-card input:not([type='checkbox']), .power-card select, .boss-form select { width: 100%; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--field); color: var(--ink); font: 11px var(--mono); }
+.power-card select, .boss-form select { text-overflow: ellipsis; }
+.power-card textarea { width: 100%; min-height: 46px; padding: 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--field); color: var(--ink); font: 12px var(--serif); resize: vertical; }
+.boss-form input[type='checkbox'], .power-card input[type='checkbox'] { width: 15px; height: 15px; padding: 0; flex: none; accent-color: var(--accent); }
+.power-details { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+.power-card .status-picker { gap: 6px; }
+.summon-editor { gap: 8px; padding: 10px; border-style: solid; border-color: color-mix(in srgb, #b48cf0 35%, var(--line)); background: color-mix(in srgb, #b48cf0 5%, transparent); }
+.summon-editor .power-details { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.summon-ability .power-row { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; }
+.summon-ability .power-row > input[type='text'] { flex: 1 1 120px; }
+.summon-ability .power-row > select { flex: 0 1 140px; }
+.summon-ability .power-field { flex: 0 1 90px; }
+@media (max-width: 640px) {
+  .power-row.power-top { flex-wrap: wrap; }
+  .power-top > input[type='text'] { flex-basis: calc(100% - 70px); }
+  .power-top > select, .power-top > input[type='text'] + select + input[type='text'] { flex: 1 1 45%; }
+}
+.power-chip > span { display: inline-flex; align-items: center; gap: 4px; }
+.power-chip .icon { width: 13px; height: 13px; }
+.power-chip-kind { color: #e0646e; }
+.power-chip[data-kind='magic'] .power-chip-kind { color: #78b4f0; }
+.power-chip[data-kind='recovery'] .power-chip-kind { color: #64c88c; }
+.power-chip[data-kind='pierce'] .power-chip-kind { color: #f0b464; }
+.power-chip[data-kind='summon'] .power-chip-kind { color: #b48cf0; }
+.power-chip[data-kind='buff'] .power-chip-kind, .buff-icon { color: #f3d34a; }
+.seat-conditions-summon { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+/* Iniciativa em destaque na ficha (junto da identidade). */
+.sheet-initiative { grid-column: 1 / -1; padding: 8px 10px; border: 1px solid color-mix(in srgb, #f3d34a 35%, var(--line)); border-radius: 4px; background: color-mix(in srgb, #f3d34a 6%, transparent); }
+.sheet-initiative > span { display: inline-flex; align-items: center; gap: 6px; }
+.sheet-initiative > span .icon { width: 13px; height: 13px; color: #f3d34a; }
+.sheet-initiative small { color: var(--muted); font: 10px var(--mono); }
+.sheet-fold > summary { display: flex; align-items: center; gap: 10px; }
+.sheet-fold-icon { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-strong); }
+.sheet-fold-icon .icon { width: 14px; height: 14px; }
+.sheet-fold > summary::after { float: none; margin-left: auto; }
+/* Ícones da tela inicial. */
+.home-tile-icon { display: grid; place-items: center; width: 46px; height: 46px; border: 1px solid var(--accent-line); border-radius: 10px; background: var(--accent-soft); color: var(--accent-strong); }
+.home-tile-icon .icon { width: 24px; height: 24px; stroke-width: 1.6; }
+.home-tile.is-main .home-tile-icon { width: 52px; height: 52px; }
+.home-tile.is-main .home-tile-icon .icon { width: 28px; height: 28px; }

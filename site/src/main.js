@@ -14,9 +14,9 @@ import { avatarUrl, currentAccount, initAccount, onAccountChange } from './accou
 import { initSheet } from './sheet.js';
 import { initNotes } from './notes.js';
 import { describeEffect, initRollKind } from './rollkind.js';
-import { initCombat, STATUS_ICONS } from './combat.js';
+import { initCombat } from './combat.js';
 import { initShield } from './shield.js';
-import { icon } from './icons.js';
+import { icon, statusIcon, POWER_KIND_ICONS } from './icons.js';
 import { initAmbient } from './ambient.js';
 import { applySeatLook, initSeatLookSettings } from './seatlook.js';
 import { initHome } from './home.js';
@@ -300,8 +300,15 @@ function fillCombatSeat(entry, fighter, { look, color, avatar, tag, lastRoll }) 
   if (fighter.statuses?.length || fighter.tauntedById || fighter.buffs?.length) {
     const icons = document.createElement('span');
     icons.className = 'status-badges seat-conditions-summon';
-    icons.textContent = [...(fighter.statuses || []).map((effect) => `${STATUS_ICONS[effect.id] || '•'}${effect.stacks > 1 ? effect.stacks : ''}`),
-      fighter.tauntedById ? STATUS_ICONS.provocar : '', fighter.buffs?.length ? '✨' : ''].join(' ').trim();
+    for (const effect of [...(fighter.statuses || []), ...(fighter.tauntedById ? [{ id: 'provocar', stacks: 1 }] : [])]) {
+      const badge = document.createElement('span');
+      badge.className = 'status-badge';
+      badge.append(statusIcon(effect.id), effect.stacks > 1 ? String(effect.stacks) : '');
+      icons.append(badge);
+    }
+    if (fighter.buffs?.length) {
+      icons.append(icon('bolt', 'buff-icon'));
+    }
     entry.seat.querySelector('.seat-details')?.append(icons);
   }
   if (!entry.animator.isPlaying()) {
@@ -1079,7 +1086,10 @@ function renderPowers() {
     button.className = 'quick-chip power-chip';
     button.dataset.kind = power.kind === 'recovery' ? 'recovery' : power.kind;
     const label = document.createElement('span');
-    label.textContent = `${powerStatuses(power).map((id) => STATUS_ICONS[id] || '').join('')}${powerStatuses(power).length ? ' ' : ''}${power.area === 'area' || power.area === 'multi' ? '◎ ' : ''}${power.name}`;
+    // Ícone do tipo, ícones dos status e o nome (◎ = área).
+    label.append(icon(POWER_KIND_ICONS[power.kind] || 'sword', 'power-chip-kind'),
+      ...powerStatuses(power).map((id) => statusIcon(id)),
+      `${power.area === 'area' || power.area === 'multi' ? '◎ ' : ''}${power.name}`);
     const meta = document.createElement('b');
     const cooldown = state.cooldowns[power.id] || 0;
     const uses = state.uses[power.id] || 0;

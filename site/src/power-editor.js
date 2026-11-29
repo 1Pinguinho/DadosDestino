@@ -4,6 +4,7 @@
 import { t } from './i18n.js';
 import { STATUS_ICONS } from './combat.js';
 import { SKILLS, sheetLabel } from './sheet.js';
+import { icon, statusIcon, POWER_KIND_ICONS } from './icons.js';
 
 function el(tag, props = {}, ...children) {
   const element = document.createElement(tag);
@@ -48,7 +49,7 @@ function newSummon() {
 export function statusPicker(selected, onChange, taunt = null) {
   const chosen = new Set(selected || []);
   const wrap = el('div', { class: 'status-picker' }, el('span', { class: 'field-label', text: t('power.statuses') }));
-  const boxes = el('div', { class: 'boss-immunities' });
+  let boxes = null;
   let tauntField = null;
   if (taunt) {
     const input = el('input', { type: 'number', min: 1, max: 10, value: String(taunt.value || 1), inputMode: 'numeric' });
@@ -56,23 +57,36 @@ export function statusPicker(selected, onChange, taunt = null) {
     tauntField = el('label', { class: 'power-field status-taunt' }, el('span', { text: t('power.tauntTurns') }), input);
     tauntField.hidden = !chosen.has('provocar');
   }
-  for (const id of Object.keys(STATUS_ICONS)) {
-    const box = el('input', { type: 'checkbox', checked: chosen.has(id) });
-    box.addEventListener('change', () => {
-      if (box.checked) {
-        chosen.add(id);
-      } else {
-        chosen.delete(id);
-      }
-      if (tauntField) {
-        tauntField.hidden = !chosen.has('provocar');
-      }
-      onChange([...chosen]);
-    });
-    boxes.append(el('label', { class: 'boss-immunity' }, box, el('span', { text: `${STATUS_ICONS[id]} ${t(`status.${id}`)}` })));
-  }
+  boxes = statusChips(Object.keys(STATUS_ICONS), chosen, (ids) => {
+    if (tauntField) {
+      tauntField.hidden = !ids.includes('provocar');
+    }
+    onChange(ids);
+  });
   wrap.append(boxes, tauntField);
   return wrap;
+}
+
+// Chips de status (liga e desliga clicando), com o ícone de cada um. Usado nas
+// habilidades, nas armas e nas imunidades dos chefes.
+export function statusChips(ids, selected, onChange) {
+  const chosen = selected instanceof Set ? selected : new Set(selected || []);
+  const row = el('div', { class: 'status-chips', role: 'group' });
+  for (const id of ids) {
+    const chip = el('button', { type: 'button', class: 'status-chip', 'data-status': id, 'aria-pressed': String(chosen.has(id)) },
+      statusIcon(id), el('span', { text: t(`status.${id}`) }));
+    chip.addEventListener('click', () => {
+      if (chosen.has(id)) {
+        chosen.delete(id);
+      } else {
+        chosen.add(id);
+      }
+      chip.setAttribute('aria-pressed', String(chosen.has(id)));
+      onChange([...chosen]);
+    });
+    row.append(chip);
+  }
+  return row;
 }
 
 // Cartão de uma habilidade. options: { sheet, boss, onChange, onRemove, redraw }.
@@ -123,7 +137,8 @@ export function powerCard(power, { sheet = null, boss = false, onChange = () => 
     redraw();
   });
   const notationPlaceholder = power.kind === 'buff' ? t('power.buffNoDice') : power.kind === 'recovery' ? '2d8+2' : power.kind === 'summon' ? t('power.summonDice') : '2d6+3';
-  const top = el('div', { class: 'power-row' },
+  const top = el('div', { class: 'power-row power-top' },
+    el('span', { class: 'power-kind-icon', 'data-kind': power.kind, 'aria-hidden': 'true' }, icon(POWER_KIND_ICONS[power.kind] || 'sword')),
     text(power.name, 30, t('power.name'), (value) => { power.name = value; }),
     kind,
     power.kind === 'buff' ? null : text(power.notation, 60, notationPlaceholder, (value) => { power.notation = value.replace(/\s+/g, ''); }, { spellcheck: false }),

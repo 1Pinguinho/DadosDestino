@@ -5,7 +5,7 @@
 import { t, errorText } from './i18n.js';
 import { playTurn } from './sound.js';
 import { sheetLabel, skillTest } from './sheet.js';
-import { icon, ITEM_ICON_NAMES } from './icons.js';
+import { icon, statusIcon, ITEM_ICON_NAMES } from './icons.js';
 
 // Status de dano do sistema (a mesma lista do servidor) e o ícone de cada um.
 export const STATUS_ICONS = {
@@ -213,7 +213,14 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       const badge = document.createElement(removable ? 'button' : 'span');
       badge.className = 'status-badge';
       badge.dataset.status = effect.id;
-      badge.textContent = effect.buff ? '✨' : `${STATUS_ICONS[effect.id] || '•'}${effect.stacks > 1 ? effect.stacks : ''}`;
+      if (effect.buff) {
+        badge.append(icon('bolt', 'buff-icon'));
+      } else {
+        badge.append(statusIcon(effect.id));
+        if (effect.stacks > 1) {
+          badge.append(String(effect.stacks));
+        }
+      }
       if (effect.buff) {
         badge.classList.add('is-buff');
       }

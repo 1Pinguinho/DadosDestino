@@ -414,6 +414,7 @@ export default {
   'sheet.extraElements': 'ELEMENTOS ADICIONAIS',
   'sheet.abilityPoints': 'PONTOS DE HABILIDADE',
   'sheet.initiative': 'INICIATIVA',
+  'sheet.initiativeHint': 'É o que o botão "Rolar iniciativa" usa no combate.',
   'sheet.listsTitle': 'Efeitos, anotações e inventário',
   'sheet.list.effects': 'Diário de efeitos',
   'sheet.list.abilities': 'Anotações',

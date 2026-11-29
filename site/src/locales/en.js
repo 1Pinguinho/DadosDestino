@@ -414,6 +414,7 @@ export default {
   'sheet.extraElements': 'EXTRA ELEMENTS',
   'sheet.abilityPoints': 'ABILITY POINTS',
   'sheet.initiative': 'INITIATIVE',
+  'sheet.initiativeHint': 'This is what the "Roll initiative" button uses in combat.',
   'sheet.listsTitle': 'Effects, notes and inventory',
   'sheet.list.effects': 'Effects log',
   'sheet.list.abilities': 'Notes',
