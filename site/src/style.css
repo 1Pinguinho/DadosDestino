@@ -1459,3 +1459,11 @@ html.reduce-motion .seat-weather { display: none; }
 .roller > .combat-bar .combat-status-row > select { flex: 1 1 100px; }
 .roller > .combat-bar .boss-control { flex-wrap: wrap; }
 .roller > .combat-bar .combat-order li { flex-wrap: wrap; }
+/* Status em chips também no combate (aplicar pelo mestre e escolher no ataque). */
+.combat-status-row { align-items: flex-start; }
+.combat-status-row .status-chips { flex: 1 1 100%; }
+.status-chips.is-apply .status-chip:hover, .status-chips.is-apply .status-chip:focus-visible { border-color: var(--status-color); background: color-mix(in srgb, var(--status-color) 16%, var(--field)); color: var(--ink); }
+.status-chips.is-apply .status-chip:active { transform: scale(.97); }
+.attack-planner .status-chips { flex: 1 1 100%; }
+.status-chips.is-choice .status-chip:not([data-status])[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
+.combat-button .status-icon { width: 13px; height: 13px; margin-right: 2px; vertical-align: -2px; }

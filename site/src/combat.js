@@ -238,18 +238,44 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     return wrap;
   }
 
+  // Status como chips com ícone: um clique aplica (mestre) no lutador escolhido.
   function statusPicker(onApply, labelKey) {
     const row = document.createElement('div');
-    row.className = 'status-picker';
-    const select = document.createElement('select');
-    select.setAttribute('aria-label', t('combat.statusPick'));
+    row.className = 'status-picker status-chips is-apply';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', t(labelKey));
     for (const id of STATUS_IDS) {
-      const option = document.createElement('option');
-      option.value = id;
-      option.textContent = `${STATUS_ICONS[id]} ${t(`status.${id}`)}`;
-      select.append(option);
+      const chip = button('', () => onApply(id), 'status-chip');
+      chip.dataset.status = id;
+      chip.title = `${t(labelKey)}: ${t(`status.${id}`)}`;
+      chip.append(statusIcon(id), span('', t(`status.${id}`)));
+      row.append(chip);
     }
-    row.append(select, button(t(labelKey), () => onApply(select.value)));
+    return row;
+  }
+
+  // Escolha de um status só (ou nenhum), em chips com ícone.
+  function statusChoice(value, onChange) {
+    const row = document.createElement('div');
+    row.className = 'status-chips is-choice';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', t('combat.statusPick'));
+    for (const id of ['', ...STATUS_IDS]) {
+      const chip = button('', () => {
+        onChange(id);
+        for (const other of row.children) {
+          other.setAttribute('aria-pressed', String(other === chip));
+        }
+      }, 'status-chip');
+      chip.setAttribute('aria-pressed', String(value === id));
+      if (id) {
+        chip.dataset.status = id;
+        chip.append(statusIcon(id), span('', t(`status.${id}`)));
+      } else {
+        chip.append(span('', t('combat.noStatus')));
+      }
+      row.append(chip);
+    }
     return row;
   }
 
@@ -296,14 +322,7 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       option.setAttribute('aria-pressed', String(chosen.type === type));
       types.append(option);
     }
-    const status = document.createElement('select');
-    status.setAttribute('aria-label', t('combat.statusPick'));
-    status.append(new Option(t('combat.noStatus'), ''));
-    for (const id of STATUS_IDS) {
-      status.append(new Option(`${STATUS_ICONS[id]} ${t(`status.${id}`)}`, id));
-    }
-    status.value = chosen.status;
-    status.addEventListener('change', () => { chosen.status = status.value; });
+    const status = statusChoice(chosen.status, (id) => { chosen.status = id; });
     const notation = attackNotation(current, chosen.type);
     const roll = button(t('combat.rollButton', { what: t('effect.attack'), notation }),
       () => rollNotation(notation, { kind: 'attack', damageType: chosen.type, statusId: chosen.status || null }), 'combat-button is-primary');
@@ -360,7 +379,7 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       }
       const item = '';
       const iconName = power.itemCategory ? ITEM_ICON_NAMES[power.itemCategory] : power.kind === 'buff' || power.kind === 'summon' ? 'spark' : '';
-      const label = `${item}${(power.statusIds || []).map((id) => STATUS_ICONS[id] || '').join('')}${power.statusIds?.length ? ' ' : ''}${power.area === 'area' || power.area === 'multi' ? '◎ ' : ''}${power.name}${power.eaCost ? ` · ${power.eaCost} EA` : ''}${power.itemCategory ? ` ×${power.itemsLeft}` : ''}`;
+      const label = `${item}${power.area === 'area' || power.area === 'multi' ? '◎ ' : ''}${power.name}${power.eaCost ? ` · ${power.eaCost} EA` : ''}${power.itemCategory ? ` ×${power.itemsLeft}` : ''}`;
       const element = attacks
         ? button(label, () => rollNotation(withBonus(boss.skills?.[power.skill] || 0), { kind: 'attack', abilityId: power.id, damageType: power.kind }), 'combat-button')
         : power.kind === 'summon'
@@ -374,8 +393,12 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
         element.classList.add('is-primary');
         element.textContent = t('combat.release', { name: power.name });
       }
-      if (iconName && !element.classList.contains('is-primary')) {
-        element.prepend(icon(iconName));
+      if (!element.classList.contains('is-primary')) {
+        // Ícones dos status que a habilidade aplica, antes do nome (e o do tipo/item na frente).
+        element.prepend(...(power.statusIds || []).map((id) => statusIcon(id)));
+        if (iconName) {
+          element.prepend(icon(iconName));
+        }
       }
       element.disabled = !bossPowerUsable(boss, power, current);
       element.title = `${power.notation}${power.maxUses ? ` · ${t('boss.usesTotal', { used: power.usedTotal, max: power.maxUses })}` : ''}${power.cooldownLeft > 1 ? ` · ⏳${power.cooldownLeft - 1}` : ''}`;
