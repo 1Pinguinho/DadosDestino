@@ -80,9 +80,8 @@ public sealed class SavedRoom
     public List<RoomNote> Notes { get; set; } = new();
     // Notas secretas do mestre (aba Escudo): nunca vão para os jogadores.
     public string MasterNotes { get; set; } = string.Empty;
-    // Sistema de ficha da mesa (e o modelo, se for personalizado).
+    // Sistema de ficha da mesa (só "abismo").
     public string System { get; set; } = "abismo";
-    public CustomSystem? CustomSystem { get; set; }
     public DateTime UpdatedUtc { get; set; }
 }
 
@@ -105,11 +104,16 @@ public sealed class BossTemplate
     // Dano da arma em dados (ex.: "2d8+4"). WeaponDamage é o formato antigo (dano fixo).
     public int WeaponDamage { get; set; }
     public string WeaponDice { get; set; } = string.Empty;
-    // Status de dano que não pegam neste chefe.
+    // Status que a arma aplica ao acertar (sem limite) e turnos do Provocar.
+    public List<string> WeaponStatusIds { get; set; } = new();
+    public int WeaponTauntTurns { get; set; } = 1;
+    // Status (de dano e Provocar) que não pegam neste chefe.
     public List<string> Immunities { get; set; } = new();
     public string WeaponType { get; set; } = "physical";
     public Dictionary<string, int> Skills { get; set; } = new();
     public List<Power> Powers { get; set; } = new();
+    // Segunda fase (opcional): começa com a vida em X% ou menos.
+    public BossPhase? Phase2 { get; set; }
 
     public static List<BossTemplate> Normalize(List<BossTemplate>? bosses) =>
         (bosses ?? new()).Where(boss => boss is not null).Take(60).Select(boss => new BossTemplate
@@ -128,7 +132,10 @@ public sealed class BossTemplate
             WeaponDamage = 0,
             WeaponDice = Sheet.Clean((boss.WeaponDice ?? string.Empty).Replace(" ", string.Empty), 40) is { Length: > 0 } dice ? dice
                 : boss.WeaponDamage > 0 ? Math.Clamp(boss.WeaponDamage, 0, Sheet.MaxStatus).ToString() : string.Empty,
-            Immunities = (boss.Immunities ?? new()).Where(id => Power.StatusIds.Contains(id)).Distinct().ToList(),
+            Immunities = Power.CleanStatuses(boss.Immunities),
+            WeaponStatusIds = Power.CleanStatuses(boss.WeaponStatusIds),
+            WeaponTauntTurns = Math.Clamp(boss.WeaponTauntTurns, 1, 10),
+            Phase2 = boss.Phase2 is { Enabled: true } phase ? phase.Normalized() : null,
             WeaponType = Power.Kinds.Contains(boss.WeaponType) && boss.WeaponType != "recovery" ? boss.WeaponType : "physical",
             Skills = (boss.Skills ?? new())
                 .Where(pair => Sheet.SkillList.Any(skill => skill.Id == pair.Key))
@@ -153,4 +160,25 @@ public sealed class RoomNote
     public long UpdatedAt { get; set; }
     // Fixada pelo mestre: fica no topo, na ordem em que foi fixada (0 = não fixada).
     public long PinnedAt { get; set; }
+}
+
+// Segunda fase do chefe: quando a vida cai até a porcentagem, ganha bônus de ataque e de
+// dano, pode trocar o jeito de escolher alvos e libera as habilidades "só na fase 2".
+public sealed class BossPhase
+{
+    public bool Enabled { get; set; }
+    public int HpPercent { get; set; } = 50;
+    public int AttackBonus { get; set; }
+    public int DamageBonus { get; set; }
+    // Vazio = mantém o modo atual.
+    public string Targeting { get; set; } = string.Empty;
+
+    public BossPhase Normalized() => new()
+    {
+        Enabled = true,
+        HpPercent = Math.Clamp(HpPercent, 1, 99),
+        AttackBonus = Math.Clamp(AttackBonus, -99, 99),
+        DamageBonus = Math.Clamp(DamageBonus, -999, 999),
+        Targeting = Targeting is "random" or "avoidWeak" or "mostDamage" ? Targeting : string.Empty,
+    };
 }

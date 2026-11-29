@@ -5,14 +5,16 @@
 import { t, errorText } from './i18n.js';
 import { playTurn } from './sound.js';
 import { sheetLabel, skillTest } from './sheet.js';
-import { systemTestNotation } from './systems.js';
 
 // Status de dano do sistema (a mesma lista do servidor) e o ícone de cada um.
 export const STATUS_ICONS = {
   queimando: '🔥', chamaInfernal: '🌋', sangrando: '🩸', hemorragia: '🫀', envenenado: '🧪', corroido: '🦠',
   eletrocutado: '⚡', congelamento: '❄️', necrose: '💀', sobrecarga: '🔮', deterioracao: '🌑', ruptura: '🌀',
+  provocar: '😤',
 };
-const STATUS_IDS = Object.keys(STATUS_ICONS);
+// Status de dano (os que o mestre aplica na mão e que dá para escolher num ataque comum).
+const STATUS_IDS = Object.keys(STATUS_ICONS).filter((id) => id !== 'provocar');
+const statusList = (ids) => (ids || []).map((id) => `${STATUS_ICONS[id] || ''} ${t(`status.${id}`)}`).join(', ');
 
 // Cartão do resumo do combate (aparece ao encerrar e fica no chat).
 export function summaryCard(summary) {
@@ -77,10 +79,9 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
   let lastAlertKey = '';
 
   const fighter = (id) => view?.fighters.find((candidate) => candidate.id === id) || null;
-  const nameOf = (id) => fighter(id)?.name || '';
+  const nameOf = (id) => fighter(id)?.name || view?.names?.[id] || '';
   const isMaster = () => Boolean(room?.isMaster);
   const controls = (target) => Boolean(target && (target.isBoss ? isMaster() : target.playerId === room?.myPlayerId));
-  const abismoTable = () => (room?.system || 'abismo') === 'abismo';
   const mine = () => view?.fighters.find((candidate) => !candidate.isBoss && candidate.playerId === room?.myPlayerId) || null;
 
   async function run(method, ...args) {
@@ -116,16 +117,6 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     if (/^\d*d\d+([+-]\d+)?$/i.test(text)) {
       return text;
     }
-    // Outros sistemas: a perícia Iniciativa (Ordem, Tormenta) ou o modificador de Destreza (D&D).
-    if (sheet?.system === 'ordem' || sheet?.system === 'tormenta') {
-      return systemTestNotation(sheet, 'iniciativa', skillTest(sheet, 'iniciativa'));
-    }
-    if (sheet?.system === 'dnd') {
-      return withBonus(Math.floor(((sheet.attributes?.dex?.value ?? 10) - 10) / 2));
-    }
-    if (sheet?.system === 'custom') {
-      return withBonus(0);
-    }
     const agility = sheet?.attributes?.agl?.value || 0;
     return `1d20${agility ? (agility > 0 ? `+${agility}` : agility) : ''}`;
   }
@@ -156,6 +147,7 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     const params = {
       actor: nameOf(event.actorId), target: nameOf(event.targetId), value: event.value ?? '',
       status: event.statusId ? t(`status.${event.statusId}`) : '',
+      part: event.fraction === 0.25 ? ' (¼)' : event.fraction === 0.5 ? ' (½)' : '',
       skill: event.skill ? skillName(event.skill) : t('skill.reflexos'),
     };
     const key = `combat.event.${event.type}`;
@@ -169,10 +161,15 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     if (event.critical) {
       text += ` — ${t('combat.critical')}`;
     }
-    if (event.statusId && event.type === 'damage') {
-      text += event.immune
-        ? ` — ${t('combat.immune', { target: params.target, status: t(`status.${event.statusId}`) })}`
-        : ` + ${STATUS_ICONS[event.statusId] || ''} ${t(`status.${event.statusId}`)}`;
+    if (event.type === 'damage' || event.type === 'areaHit') {
+      const applied = event.statusIds || (event.statusId && !event.immune ? [event.statusId] : []);
+      const immune = event.immuneIds || (event.statusId && event.immune ? [event.statusId] : []);
+      if (applied.length) {
+        text += ` + ${statusList(applied)}`;
+      }
+      if (immune.length) {
+        text += ` — ${t('combat.immune', { target: params.target, status: statusList(immune) })}`;
+      }
     }
     return text;
   }
@@ -200,7 +197,9 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       badge.className = 'status-badge';
       badge.dataset.status = effect.id;
       badge.textContent = `${STATUS_ICONS[effect.id] || '•'}${effect.stacks > 1 ? effect.stacks : ''}`;
-      badge.title = t('combat.statusTitle', { name: t(`status.${effect.id}`), stacks: effect.stacks, turns: effect.turnsLeft });
+      badge.title = effect.by
+        ? t('combat.tauntTitle', { name: effect.by, turns: effect.turnsLeft })
+        : t('combat.statusTitle', { name: t(`status.${effect.id}`), stacks: effect.stacks, turns: effect.turnsLeft });
       if (removable) {
         badge.type = 'button';
         badge.title += ` — ${t('combat.statusRemove')}`;
@@ -244,20 +243,13 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     if (!sheet) {
       return withBonus(0);
     }
-    // Perícia de ataque de cada sistema (D&D: modificador de Força ou Destreza).
-    const system = sheet.system || 'abismo';
-    if (system === 'dnd') {
-      const score = sheet.attributes?.[type === 'pierce' ? 'dex' : 'str']?.value ?? 10;
-      return withBonus(Math.floor((score - 10) / 2));
-    }
-    const skill = ({ ordem: { magic: 'ocultismo' }, tormenta: { magic: 'misticismo' } }[system] || {})[type] || ATTACK_SKILL[type];
-    return systemTestNotation(sheet, skill, skillTest(sheet, skill));
+    const skill = ATTACK_SKILL[type];
+    return withBonus(skillTest(sheet, skill));
   }
 
-  // Teste do próprio jogador no sistema dele (Ordem rola o atributo em d20).
+  // Teste do próprio jogador (1d20 + bônus).
   function ownTest(skill, bonus) {
-    const sheet = getSheet();
-    return sheet ? systemTestNotation(sheet, skill, bonus) : withBonus(bonus);
+    return withBonus(bonus);
   }
 
   function attackPlanner(current) {
@@ -286,9 +278,8 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     status.addEventListener('change', () => { chosen.status = status.value; });
     const notation = attackNotation(current, chosen.type);
     const roll = button(t('combat.rollButton', { what: t('effect.attack'), notation }),
-      () => rollNotation(notation, { kind: 'attack', damageType: chosen.type, statusId: abismoTable() ? chosen.status || null : null }), 'combat-button is-primary');
-    // Status de dano são regra do Abismo: em outros sistemas a escolha não aparece.
-    wrap.append(...[types, abismoTable() ? status : null, roll].filter(Boolean));
+      () => rollNotation(notation, { kind: 'attack', damageType: chosen.type, statusId: chosen.status || null }), 'combat-button is-primary');
+    wrap.append(types, status, roll);
     if (chosen.type === 'magic') {
       wrap.append(span('attack-hint', t('combat.magicHint')));
     }
@@ -305,24 +296,54 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       && !(power.maxUses > 0 && power.usedTotal >= power.maxUses);
   }
 
-  function bossButtons(current, attacks) {
+  // Tem habilidade de área de vários alvos (a sua ficha ou o chefe)?
+  function hasMultiArea(current) {
+    if (current?.isBoss) {
+      return Boolean(current.boss?.powers?.some((power) => power.area === 'multi'));
+    }
+    return Boolean(getSheet()?.powers?.some((power) => power.kind !== 'recovery' && power.area === 'multi'));
+  }
+
+  function areaPicker(current) {
+    const row = document.createElement('div');
+    row.className = 'area-picker';
+    row.append(span('attack-hint', t('combat.areaPick')));
+    for (const entry of view.fighters.filter((candidate) => candidate.isBoss !== current.isBoss && !candidate.dead && !candidate.defeated && !candidate.down)) {
+      const marked = (view.chosenTargets || []).includes(entry.id) || entry.id === view.targetId;
+      const toggle = button(`${marked ? '◉' : '○'} ${entry.name}`, () => run('ToggleAreaTarget', entry.id), 'combat-button');
+      toggle.setAttribute('aria-pressed', String(marked));
+      toggle.disabled = entry.id === view.targetId;
+      row.append(toggle);
+    }
+    return row;
+  }
+
+  function bossButtons(current, attacks, areaOnly = false) {
     const boss = current.boss;
     const row = document.createElement('div');
     row.className = 'boss-actions-row';
-    if (attacks && (boss.weaponName || boss.weaponDice)) {
+    if (attacks && !areaOnly && (boss.weaponName || boss.weaponDice)) {
       const skill = { magic: 'magia', pierce: 'pontaria' }[boss.weaponType] || 'luta';
       const notation = withBonus(boss.skills?.[skill] || 0);
       row.append(button(`⚔ ${boss.weaponName || t('boss.weapon')} (${boss.weaponDice || '0'})`,
         () => rollNotation(notation, { kind: 'attack', abilityId: 'weapon', damageType: boss.weaponType }), 'combat-button'));
     }
     for (const power of boss.powers || []) {
-      if ((power.kind === 'recovery') === attacks) {
+      const attackKind = power.kind === 'physical' || power.kind === 'magic' || power.kind === 'pierce';
+      if (attackKind !== attacks || (areaOnly && power.area !== 'area')) {
         continue;
       }
-      const label = `${power.statusId ? `${STATUS_ICONS[power.statusId]} ` : ''}${power.name}${power.eaCost ? ` · ${power.eaCost} EA` : ''}`;
+      if (power.phase2Only && current.phase !== 2) {
+        continue;
+      }
+      const label = `${(power.statusIds || []).map((id) => STATUS_ICONS[id] || '').join('')}${power.statusIds?.length ? ' ' : ''}${power.area === 'area' || power.area === 'multi' ? '◎ ' : ''}${power.name}${power.eaCost ? ` · ${power.eaCost} EA` : ''}`;
       const element = attacks
         ? button(label, () => rollNotation(withBonus(boss.skills?.[power.skill] || 0), { kind: 'attack', abilityId: power.id, damageType: power.kind }), 'combat-button')
-        : button(label, () => run('BossRecover', power.id), 'combat-button');
+        : button(label, () => run(power.kind === 'summon' ? 'BossSummon' : 'BossRecover', power.id), 'combat-button');
+      if (attacks && current.charging && power.name === current.charging) {
+        element.classList.add('is-primary');
+        element.textContent = t('combat.release', { name: power.name });
+      }
       element.disabled = !bossPowerUsable(boss, power);
       element.title = `${power.notation}${power.maxUses ? ` · ${t('boss.usesTotal', { used: power.usedTotal, max: power.maxUses })}` : ''}${power.cooldownLeft > 1 ? ` · ⏳${power.cooldownLeft - 1}` : ''}`;
       row.append(element);
@@ -369,7 +390,28 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       const target = fighter(view.targetId);
       const counter = fighter(view.counterId);
       const autoBoss = (entry) => Boolean(entry?.isBoss && entry.boss?.auto);
-      if (current && autoBoss(current) && view.step !== 'reflex' && view.step !== 'counter') {
+      if (view.step === 'areaDefense') {
+        // Área: cada alvo rola a defesa contra a DT (o total do atacante).
+        const pending = (view.areaTargets || []).filter((area) => area.fraction === null || area.fraction === undefined)
+          .map((area) => fighter(area.id)).filter(Boolean);
+        const mineToRoll = pending.filter((entry) => controls(entry) && !autoBoss(entry));
+        text = t('combat.areaDefense', { actor: current?.name || '', dt: view.attackTotal, skill: defenseName(),
+          waiting: pending.map((entry) => entry.name).join(', ') || '—' });
+        for (const entry of mineToRoll) {
+          const skill = view.defenseSkill || null;
+          const sheet = getSheet();
+          let bonus = entry.reflex;
+          if (skill) {
+            bonus = entry.isBoss ? (entry.boss?.skills?.[skill] || 0) : (sheet ? skillTest(sheet, skill) : 0);
+          }
+          const notation = withBonus(bonus);
+          actions.append(button(t('combat.rollAreaDefense', { name: entry.name, notation }),
+            () => rollNotation(notation, { kind: 'reflex', effectTargetId: entry.id }), 'combat-button is-primary'));
+        }
+        if (isMaster() && pending.length) {
+          actions.append(button(t('combat.skipAreaDefense'), () => run('SkipDefense')));
+        }
+      } else if (current && autoBoss(current) && view.step !== 'reflex' && view.step !== 'counter') {
         // Chefe automático: o servidor joga por ele.
         text = t('combat.bossAuto', { name: current.name });
       } else if (view.step === 'counter' && counter && autoBoss(counter)) {
@@ -406,10 +448,12 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
           if (view.critical) {
             extras.push(t(view.attackType === 'magic' ? 'combat.critMagic' : 'combat.critPhysical'));
           }
-          if (view.pendingStatusId) {
-            extras.push(`${STATUS_ICONS[view.pendingStatusId] || ''} ${t(`status.${view.pendingStatusId}`)}`);
+          if (view.pendingStatusIds?.length) {
+            extras.push(statusList(view.pendingStatusIds));
           }
-          text = t('combat.hitRollDamage', { target: target?.name || '', details: extras.join(' · ') });
+          text = view.areaTargets?.length
+            ? t('combat.areaRollDamage', { details: extras.join(' · ') })
+            : t('combat.hitRollDamage', { target: target?.name || '', details: extras.join(' · ') });
           if (view.abilityNotation) {
             const notation = view.abilityNotation;
             actions.append(button(t('combat.rollButton', { what: view.abilityName || t('effect.damage'), notation }),
@@ -425,8 +469,19 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
           }
         } else if (!target) {
           text = t(current.isBoss ? 'combat.bossTurn' : 'combat.yourTurn', { name: current.name });
-          if (current.isBoss && current.boss?.powers?.some((power) => power.kind === 'recovery')) {
+          if (current.isBoss && current.boss?.powers?.some((power) => power.kind === 'recovery' || power.kind === 'summon')) {
             actions.append(bossButtons(current, false));
+          }
+          // Chefe com habilidade de área em todos: não precisa de alvo.
+          if (current.isBoss && current.boss?.powers?.some((power) => power.kind !== 'recovery' && power.area === 'area')) {
+            actions.append(bossButtons(current, true, true));
+          }
+          if (current.charging) {
+            actions.append(span('attack-hint', t('combat.chargingHint', { name: current.charging })));
+          }
+          const taunter = fighter(current.tauntedById);
+          if (taunter) {
+            actions.append(span('attack-hint', t('combat.tauntedHint', { name: taunter.name })));
           }
         } else if (target.down) {
           text = t('combat.rescue', { target: target.name, dt: target.dt });
@@ -438,6 +493,10 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
           actions.append(attackPlanner(current));
         }
         if (view.step === 'act') {
+          // Vários alvos (área): marcar quem entra, além do alvo escolhido.
+          if (hasMultiArea(current)) {
+            actions.append(areaPicker(current));
+          }
           actions.append(button(t('combat.pass'), () => run('PassTurn')));
         }
       } else if (current) {
@@ -461,7 +520,8 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     element.type = 'button';
     element.className = 'combat-chip';
     element.classList.toggle('is-current', entry.id === view.currentId);
-    element.classList.toggle('is-target', entry.id === view.targetId);
+    element.classList.toggle('is-target', entry.id === view.targetId
+      || (view.areaTargets || []).some((area) => area.id === entry.id) || (view.chosenTargets || []).includes(entry.id));
     element.classList.toggle('is-down', entry.down);
     element.classList.toggle('is-dead', entry.dead || entry.defeated);
     element.classList.toggle('is-boss', entry.isBoss);
@@ -473,7 +533,8 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     if (canChoose) {
       element.addEventListener('click', () => run('ChooseTarget', entry.id));
     }
-    const name = span('combat-chip-name', entry.name);
+    element.classList.toggle('is-summon', Boolean(entry.summon));
+    const name = span('combat-chip-name', `${entry.summon ? '⤷ ' : ''}${entry.name}${entry.phase === 2 ? ' Ⅱ' : ''}${entry.charging ? ' ⏳' : ''}`);
     const meta = span('combat-chip-meta', '');
     if (view.phase === 'initiative') {
       meta.textContent = entry.initiative === null || entry.initiative === undefined ? '…' : String(entry.initiative);
@@ -489,8 +550,13 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     bar.className = 'combat-chip-bar';
     bar.style.width = `${entry.hpMax > 0 ? Math.max(0, Math.min(100, (entry.hp / entry.hpMax) * 100)) : 0}%`;
     element.append(name, meta, bar);
-    if (entry.statuses?.length) {
-      element.append(statusBadges(entry.statuses));
+    // Provocar aparece como mais um status (com quem provocou e os turnos).
+    const statuses = [...(entry.statuses || [])];
+    if (entry.tauntedById && fighter(entry.tauntedById)) {
+      statuses.push({ id: 'provocar', stacks: 1, turnsLeft: entry.tauntTurns, by: nameOf(entry.tauntedById) });
+    }
+    if (statuses.length) {
+      element.append(statusBadges(statuses));
     }
     return element;
   }
@@ -498,7 +564,7 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
   // Linha sempre visível para o mestre: cada chefe com o automático (liga e desliga a
   // qualquer hora) e o jeito de escolher alvos.
   function bossControls() {
-    const bosses = view.fighters.filter((entry) => entry.isBoss && entry.boss && !entry.defeated);
+    const bosses = view.fighters.filter((entry) => entry.isBoss && entry.boss && !entry.defeated && !entry.summon);
     if (!bosses.length) {
       return null;
     }
@@ -510,7 +576,7 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       auto.setAttribute('aria-pressed', String(boss.auto));
       const targeting = document.createElement('select');
       targeting.setAttribute('aria-label', t('boss.targeting'));
-      targeting.append(new Option(t('boss.targetRandom'), 'random'), new Option(t('boss.targetAvoidWeak'), 'avoidWeak'));
+      targeting.append(new Option(t('boss.targetRandom'), 'random'), new Option(t('boss.targetAvoidWeak'), 'avoidWeak'), new Option(t('boss.targetMostDamage'), 'mostDamage'));
       targeting.value = boss.targeting;
       targeting.addEventListener('change', () => run('SetBossTargeting', entry.id, targeting.value));
       const item = document.createElement('div');
@@ -625,7 +691,43 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     }
     statusRow.append(span('combat-status-label', t('combat.statusFor')), who,
       statusPicker((statusId) => run('ApplyStatus', who.value, statusId), 'combat.applyStatus'));
-    details.append(...[list, abismoTable() ? statusRow : null, form, controlsRow].filter(Boolean));
+    details.append(list, statusRow, form, controlsRow);
+    return details;
+  }
+
+  // Registro do combate: tudo o que aconteceu, por rodada (a mais nova em cima).
+  let logOpen = false;
+  function combatLog() {
+    const entries = (view.log || []).map((entry) => ({ round: entry.round, text: eventText(entry.event) })).filter((entry) => entry.text);
+    if (!entries.length) {
+      return null;
+    }
+    const details = document.createElement('details');
+    details.className = 'combat-log';
+    details.open = logOpen;
+    details.addEventListener('toggle', () => { logOpen = details.open; });
+    const summary = document.createElement('summary');
+    summary.textContent = t('combat.log', { count: entries.length });
+    details.append(summary);
+    const rounds = new Map();
+    for (const entry of entries) {
+      const list = rounds.get(entry.round) || [];
+      list.push(entry.text);
+      rounds.set(entry.round, list);
+    }
+    for (const [round, texts] of [...rounds].reverse()) {
+      const block = document.createElement('div');
+      block.className = 'combat-log-round';
+      block.append(span('combat-log-title', round > 0 ? t('combat.round', { round }) : t('combat.initiativePhase')));
+      const list = document.createElement('ol');
+      for (const text of texts.reverse()) {
+        const item = document.createElement('li');
+        item.textContent = text;
+        list.append(item);
+      }
+      block.append(list);
+      details.append(block);
+    }
     return details;
   }
 
@@ -652,6 +754,10 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     order.append(...view.fighters.map(chip));
     const event = span('combat-event', feedback || [eventText(view.lastEvent), ticksText()].filter(Boolean).join(' — '));
     bar.replaceChildren(head, order, prompt(), event);
+    const log = combatLog();
+    if (log) {
+      bar.append(log);
+    }
     if (isMaster()) {
       // Aviso só para o mestre, e só com algum chefe no automático.
       const controls = bossControls();
@@ -691,6 +797,12 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     if (target?.playerId) {
       seatFor(target.playerId)?.classList.add('is-target');
     }
+    for (const area of view.areaTargets || []) {
+      const entry = fighter(area.id);
+      if (entry?.playerId) {
+        seatFor(entry.playerId)?.classList.add('is-target');
+      }
+    }
   }
 
   // Som quando chega a sua vez ou quando você precisa reagir.
@@ -701,7 +813,9 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     }
     const current = fighter(view.currentId);
     const target = fighter(view.targetId);
-    const key = view.step === 'reflex' && controls(target) ? `reflex:${view.targetId}:${view.attackTotal}`
+    const areaMine = view.step === 'areaDefense' && (view.areaTargets || []).some((area) => (area.fraction === null || area.fraction === undefined) && controls(fighter(area.id)));
+    const key = areaMine ? `area:${view.currentId}:${view.attackTotal}:${view.round}`
+      : view.step === 'reflex' && controls(target) ? `reflex:${view.targetId}:${view.attackTotal}`
       : controls(current) && view.step === 'act' ? `turn:${view.currentId}:${view.round}` : '';
     if (key && key !== lastAlertKey) {
       playTurn();
@@ -768,6 +882,11 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       }
       const current = fighter(view.currentId);
       const target = fighter(view.targetId);
+      if (view.step === 'areaDefense') {
+        const pending = (view.areaTargets || []).filter((area) => area.fraction === null || area.fraction === undefined)
+          .map((area) => fighter(area.id)).find((entry) => controls(entry) && !(entry.isBoss && entry.boss?.auto));
+        return pending ? { kind: 'reflex', effectTargetId: pending.id } : null;
+      }
       if (view.step === 'reflex' && controls(target)) {
         return { kind: 'reflex' };
       }
@@ -776,7 +895,7 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
           return { kind: 'medicine' };
         }
         const chosen = currentPlan();
-        return { kind: 'attack', damageType: chosen.type, statusId: abismoTable() ? chosen.status || null : null };
+        return { kind: 'attack', damageType: chosen.type, statusId: chosen.status || null };
       }
       return null;
     },
@@ -804,6 +923,9 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       const target = fighter(view.targetId);
       const counter = fighter(view.counterId);
       if (effect.kind === 'reflex') {
+        if (view.step === 'areaDefense') {
+          return fighter(effect.effectTargetId)?.isBoss ? effect.effectTargetId : null;
+        }
         return target?.isBoss ? target.id : null;
       }
       if (effect.kind === 'damage' && view.step === 'counter') {
@@ -824,6 +946,7 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
         inCombat: active,
         myTurnAct: active && current?.id === me.id && view.step === 'act',
         targetEnemy: Boolean(target && !target.down),
+        chosenCount: view?.chosenTargets?.length || 0,
         cooldowns: me?.powerCooldowns || {},
         uses: me?.powerUses || {},
       };

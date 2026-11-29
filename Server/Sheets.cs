@@ -13,7 +13,8 @@ public sealed class SheetDocument
 
     public void Normalize()
     {
-        Sheets = (Sheets ?? new()).Where(sheet => sheet is not null).Take(MaxSheets).ToList();
+        // Só fichas do Abismo (as de outros sistemas saíram na 2.7 e são apagadas).
+        Sheets = (Sheets ?? new()).Where(sheet => sheet is not null && (sheet.System ?? "abismo") == "abismo").Take(MaxSheets).ToList();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var sheet in Sheets)
         {
@@ -61,12 +62,6 @@ public sealed class Sheet
     public StatBlock Hp { get; set; } = new();
     public StatBlock Ea { get; set; } = new();
     public StatBlock San { get; set; } = new();
-    public StatBlock Vig { get; set; } = new();
-    // Outros sistemas: classe/origem e defesa (CA, Defesa).
-    public string Class { get; set; } = string.Empty;
-    public int Defense { get; set; }
-    // Sistema personalizado: o modelo vai junto na ficha.
-    public CustomSystem? Template { get; set; }
     public Dictionary<string, AttributeValue> Attributes { get; set; } = new();
     public Dictionary<string, SkillValue> Skills { get; set; } = new();
     public Resistances Resist { get; set; } = new();
@@ -74,8 +69,8 @@ public sealed class Sheet
     public string ExtraElements { get; set; } = string.Empty;
     public int AbilityPoints { get; set; }
     public string Initiative { get; set; } = string.Empty;
-    // Sistema da ficha e nomes trocados pelo jogador (ex.: "stat.ea" → "Mana").
-    // Sem entrada = nome padrão.
+    // Sistema da ficha (só "abismo"; fichas de outros sistemas são descartadas) e nomes
+    // trocados pelo jogador (ex.: "stat.ea" → "Mana"). Sem entrada = nome padrão.
     public string System { get; set; } = "abismo";
     public Dictionary<string, string> Labels { get; set; } = new();
     public List<string> Effects { get; set; } = new();
@@ -87,47 +82,24 @@ public sealed class Sheet
 
     public int AttributeValue(string id) => Attributes.TryGetValue(id, out var value) ? value.Value : 0;
 
-    public SystemDef Def() => System == "custom" ? (Template?.ToDef() ?? new SystemDef("custom", Array.Empty<string>(), Array.Empty<(string, string)>(), new[] { "hp" }, "", "", 0))
-        : SheetSystems.Find(System) ?? SheetSystems.Abismo;
+    public SystemDef Def() => SheetSystems.Abismo;
 
-    // Teste da perícia, pela conta de cada sistema:
-    // Abismo: treinado + outros + metade do atributo (para baixo).
-    // Ordem Paranormal: grau de treino (0/5/10/15) + outros (os dados são o atributo em d20).
-    // D&D 5e: modificador do atributo + proficiência (×0, ×1 ou ×2) + outros.
-    // Tormenta20: metade do nível + atributo + treino (+2/+4/+6) + outros.
-    // Personalizado: treinado + outros + atributo.
+    // Teste da perícia: treinado + outros + metade do atributo (para baixo).
     public int SkillTest(string skillId)
     {
-        var def = Def();
-        var attribute = def.Skills.FirstOrDefault(skill => skill.Id == skillId).Attribute;
+        var attribute = Def().Skills.FirstOrDefault(skill => skill.Id == skillId).Attribute;
         if (attribute is null)
         {
             return 0;
         }
         var skill = Skills.TryGetValue(skillId, out var value) ? value : new SkillValue();
-        var score = AttributeValue(attribute);
-        return def.Id switch
-        {
-            "ordem" => skill.Trained + skill.Other,
-            "dnd" => (int)Math.Floor((score - 10) / 2.0) + skill.Trained * (2 + Math.Max(0, Level - 1) / 4) + skill.Other,
-            "tormenta" => Level / 2 + score + (skill.Trained > 0 ? (Level >= 15 ? 6 : Level >= 7 ? 4 : 2) : 0) + skill.Other,
-            "custom" => skill.Trained + skill.Other + score,
-            _ => skill.Trained + skill.Other + (int)Math.Floor(score / 2.0),
-        };
+        return skill.Trained + skill.Other + (int)Math.Floor(AttributeValue(attribute) / 2.0);
     }
 
-    // Defesa no combate (Reflexos) e socorro (Medicina), conforme o sistema.
-    public int ReflexTest() => Def() is { Id: "dnd" } ? (int)Math.Floor((AttributeValue("dex") - 10) / 2.0) : SkillTest(Def().ReflexSkill);
+    // Defesa no combate (Reflexos) e socorro (Medicina).
+    public int ReflexTest() => SkillTest(Def().ReflexSkill);
 
     public int MedicineTest() => SkillTest(Def().MedicineSkill);
-
-    private (int Min, int Max) TrainedRange() => Def().Id switch
-    {
-        "ordem" => (0, 15),
-        "dnd" => (0, 2),
-        "tormenta" => (0, 1),
-        _ => (-99, 99),
-    };
 
     public void Normalize()
     {
@@ -143,13 +115,8 @@ public sealed class Sheet
         Hp = (Hp ?? new()).Normalized(MinHp);
         Ea = (Ea ?? new()).Normalized(0);
         San = (San ?? new()).Normalized(0);
-        Vig = (Vig ?? new()).Normalized(0);
-        // Sistema: um dos prontos ou "custom" (com o modelo junto). Atributos e perícias
-        // seguem a lista do sistema.
-        System = System == "custom" && Template is not null ? "custom" : SheetSystems.Find(System)?.Id ?? "abismo";
-        Template = System == "custom" ? Template!.Normalized() : null;
+        System = "abismo";
         var def = Def();
-        var (trainedMin, trainedMax) = TrainedRange();
         Attributes = def.Attributes.ToDictionary(id => id, id =>
         {
             var value = Attributes?.GetValueOrDefault(id) ?? new AttributeValue { Value = def.AttributeDefault };
@@ -158,10 +125,8 @@ public sealed class Sheet
         Skills = def.Skills.ToDictionary(skill => skill.Id, skill =>
         {
             var value = Skills?.GetValueOrDefault(skill.Id) ?? new SkillValue();
-            return new SkillValue { Trained = Clamp(value.Trained, trainedMin, trainedMax), Other = Clamp(value.Other, -99, 99) };
+            return new SkillValue { Trained = Clamp(value.Trained, -99, 99), Other = Clamp(value.Other, -99, 99) };
         });
-        Class = Clean(Class, 40);
-        Defense = Clamp(Defense, -99, 999);
         Resist = new Resistances
         {
             Physical = Clamp(Resist?.Physical ?? 0, 0, 999),
@@ -256,12 +221,19 @@ public sealed class QuickRoll
 public sealed class Power
 {
     public const int MaxPowers = 30;
-    public static readonly string[] Kinds = { "physical", "magic", "pierce", "recovery" };
-    public static readonly string[] StatusIds =
+    public static readonly string[] Kinds = { "physical", "magic", "pierce", "recovery", "summon" };
+    public static readonly string[] DamageStatusIds =
     {
         "queimando", "chamaInfernal", "sangrando", "hemorragia", "envenenado", "corroido",
         "eletrocutado", "congelamento", "necrose", "sobrecarga", "deterioracao", "ruptura",
     };
+    // Status que dá para colocar numa habilidade (os de dano e o Provocar).
+    public const string Taunt = "provocar";
+    public static readonly string[] EffectIds = DamageStatusIds.Append(Taunt).ToArray();
+
+    // Lista de status limpa (só ids válidos, sem repetir).
+    public static List<string> CleanStatuses(IEnumerable<string?>? ids) =>
+        (ids ?? Array.Empty<string?>()).Where(id => id is not null && EffectIds.Contains(id)).Select(id => id!).Distinct().ToList();
 
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
@@ -275,8 +247,13 @@ public sealed class Power
     public int UsesPerTurn { get; set; }
     // Turnos seus de espera depois de usar (0 = sem recarga).
     public int Cooldown { get; set; }
+    // Status que o ataque aplica (sem limite). StatusId: fichas antigas (um só).
+    public List<string> StatusIds { get; set; } = new();
     public string? StatusId { get; set; }
-    // Só recuperação: "hp" ou "ea", e "single" (você ou um aliado) ou "area" (todos os jogadores).
+    // Provocar: por quantos turnos do alvo.
+    public int TauntTurns { get; set; } = 1;
+    // Recuperação: "hp" ou "ea", e "single" (você ou um aliado) ou "area" (todos os jogadores).
+    // Ataque: "single" (um alvo), "multi" (vários escolhidos) ou "area" (todos os inimigos).
     public string RecoverStat { get; set; } = "hp";
     public string Area { get; set; } = "single";
     // Só chefes: quantas vezes no combate inteiro (0 = sem limite).
@@ -287,7 +264,22 @@ public sealed class Power
     // perícia, rola d20 sem bônus.
     public string? DefenseSkill { get; set; }
 
-    public bool IsAttack => Kind != "recovery";
+    // Invocação: cria summons (só com Kind = "summon"). Notation = dano físico do summon.
+    public SummonDef? Summon { get; set; }
+    // Só chefes: carrega numa vez e solta na seguinte (aviso para todos).
+    public bool Charge { get; set; }
+    // Só chefes: só pode usar na segunda fase.
+    public bool Phase2Only { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsAttack => Kind is not ("recovery" or "summon");
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsSummon => Kind == "summon";
+
+    // Ataque em área: sempre acerta; cada alvo rola contra a DT (o total do atacante).
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsArea => IsAttack && Area is "area" or "multi";
 
     public Power Normalized()
     {
@@ -303,16 +295,73 @@ public sealed class Power
             Name = Sheet.Clean(Name, 30),
             Kind = kind,
             Notation = Sheet.Clean(Notation, 60),
-            Skill = CustomSystem.CleanId(Skill) is { Length: > 0 } skill ? skill : kind switch { "magic" => "magia", "pierce" => "pontaria", _ => "luta" },
+            Skill = SheetSystems.CleanId(Skill) is { Length: > 0 } skill ? skill : kind switch { "magic" => "magia", "pierce" => "pontaria", _ => "luta" },
             EaCost = Sheet.Clamp(EaCost, 0, Sheet.MaxStatus),
             UsesPerTurn = Sheet.Clamp(UsesPerTurn, 0, 10),
             Cooldown = Sheet.Clamp(Cooldown, 0, 20),
-            StatusId = kind != "recovery" && StatusId is not null && StatusIds.Contains(StatusId) ? StatusId : null,
+            StatusIds = kind is "recovery" or "summon" ? new List<string>() : CleanStatuses((StatusIds ?? new()).Append(StatusId)),
+            StatusId = null,
+            TauntTurns = Sheet.Clamp(TauntTurns, 1, 10),
             RecoverStat = RecoverStat == "ea" ? "ea" : "hp",
-            Area = Area == "area" ? "area" : "single",
+            Area = kind == "summon" ? "single" : Area == "area" ? "area" : Area == "multi" && kind is not ("recovery" or "summon") ? "multi" : "single",
+            Summon = kind == "summon" ? (Summon ?? new SummonDef()).Normalized() : null,
+            Charge = Charge && kind is not ("recovery" or "summon"),
+            Phase2Only = Phase2Only,
             MaxUses = Sheet.Clamp(MaxUses, 0, 99),
             Description = Sheet.Clean(Description, 300),
-            DefenseSkill = kind is "physical" or "pierce" && CustomSystem.CleanId(DefenseSkill) is { Length: > 0 } defense ? defense : null,
+            DefenseSkill = (kind is "physical" or "pierce" || (kind == "magic" && Area is "area" or "multi")) &&SheetSystems.CleanId(DefenseSkill) is { Length: > 0 } defense ? defense : null,
         };
     }
+}
+
+// Summon criado por uma habilidade de invocação. Companheiro fica até morrer (ou o
+// combate acabar); Invocação também some depois de algumas rodadas. O Reflexos é
+// sempre metade do dono; com habilidades que gastam EA, a EA máxima é metade da do dono.
+public sealed class SummonDef
+{
+    public const int MaxCount = 6;
+
+    public string Name { get; set; } = string.Empty;
+    public string Type { get; set; } = "companion";
+    public int Count { get; set; } = 1;
+    public int Hp { get; set; } = 10;
+    public int Rounds { get; set; } = 3;
+    // Ataque básico: tipo do dano e status (o dado é o Notation da habilidade).
+    public string DamageType { get; set; } = "physical";
+    public List<string> StatusIds { get; set; } = new();
+    public int TauntTurns { get; set; } = 1;
+    public List<SummonAbility> Abilities { get; set; } = new();
+
+    public SummonDef Normalized() => new()
+    {
+        Name = Sheet.Clean(Name, 24),
+        Type = Type == "invocation" ? "invocation" : "companion",
+        Count = Sheet.Clamp(Count, 1, MaxCount),
+        Hp = Sheet.Clamp(Hp, 1, Sheet.MaxStatus),
+        Rounds = Sheet.Clamp(Rounds, 1, 20),
+        DamageType = DamageType == "pierce" ? "pierce" : DamageType == "magic" ? "magic" : "physical",
+        StatusIds = Power.CleanStatuses(StatusIds),
+        TauntTurns = Sheet.Clamp(TauntTurns, 1, 10),
+        Abilities = (Abilities ?? new()).Where(ability => ability is not null).Take(6).Select(ability => ability.Normalized())
+            .Where(ability => ability.Name.Length > 0 && ability.Notation.Length > 0).ToList(),
+    };
+}
+
+// Habilidade do summon (ex.: uma magia que gasta a EA dele). Sem EA, ele usa o ataque básico.
+public sealed class SummonAbility
+{
+    public string Name { get; set; } = string.Empty;
+    public string Notation { get; set; } = string.Empty;
+    public string Kind { get; set; } = "magic";
+    public int EaCost { get; set; }
+    public List<string> StatusIds { get; set; } = new();
+
+    public SummonAbility Normalized() => new()
+    {
+        Name = Sheet.Clean(Name, 30),
+        Notation = Sheet.Clean((Notation ?? string.Empty).Replace(" ", string.Empty), 60),
+        Kind = Kind is "physical" or "pierce" ? Kind : "magic",
+        EaCost = Sheet.Clamp(EaCost, 0, Sheet.MaxStatus),
+        StatusIds = Power.CleanStatuses(StatusIds),
+    };
 }

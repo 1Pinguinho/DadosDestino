@@ -16,29 +16,33 @@ public sealed partial class TableHub
     private static readonly TimeSpan AutoDelay = TimeSpan.FromMilliseconds(1500);
     // Tempo para o alvo rolar a defesa (o mesmo de quem está na vez).
     private static readonly TimeSpan DefenseTime = TimeSpan.FromMinutes(1);
-    private static readonly string[] TargetModes = { "random", "avoidWeak" };
+    private static readonly string[] TargetModes = { "random", "avoidWeak", "mostDamage" };
     private static readonly Regex DiceTerm = new(@"([+-]?)\s*(?:(\d*)d(\d+)|(\d+))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // Chance de o chefe usar uma habilidade de ataque em vez da arma (para não repetir sempre).
     private const int AbilityChancePercent = 35;
 
     // ---------- ataque, defesa e dano (jogadores e chefes) ----------
 
-    private static void StartAttack(RoomState room, CombatState combat, Fighter current, Fighter target, string type, string? statusId,
+    private static void StartAttack(RoomState room, CombatState combat, Fighter current, Fighter target, string type, List<string> statusIds,
         Power? power, bool weapon, int total, int? natural)
     {
         combat.AbilityName = null;
         combat.AbilityNotation = null;
         combat.FixedDamage = null;
+        combat.PendingTauntTurns = 1;
         if (power is not null)
         {
             type = power.Kind;
-            statusId = power.StatusId;
+            statusIds = power.StatusIds.ToList();
+            combat.PendingTauntTurns = power.TauntTurns;
             combat.AbilityName = power.Name;
             combat.AbilityNotation = power.Notation;
         }
         else if (weapon)
         {
             type = current.WeaponType;
+            statusIds = current.WeaponStatusIds.ToList();
+            combat.PendingTauntTurns = current.WeaponTauntTurns;
             combat.AbilityName = current.WeaponName.Length > 0 ? current.WeaponName : null;
             // Arma: rola o dado de dano dela (como as habilidades).
             combat.AbilityNotation = current.WeaponDice.Length > 0 ? current.WeaponDice : "0";
@@ -46,11 +50,18 @@ public sealed partial class TableHub
         combat.TargetId = target.Id;
         combat.AttackType = type;
         combat.DefenseSkill = power?.DefenseSkill;
-        // Status de dano são regra do Abismo: em mesa de outro sistema não entram.
-        combat.PendingStatusId = room.System == "abismo" ? statusId : null;
+        combat.PendingStatusIds = statusIds;
         combat.Critical = natural == 20;
         combat.AttackTotal = total;
         combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
+        // 1 natural no ataque sempre erra (espelho do 20, que sempre acerta).
+        if (natural == 1)
+        {
+            current.Stats.Misses++;
+            combat.LastEvent = new CombatEvent("fumble", current.Id, target.Id, total) { AbilityName = combat.AbilityName };
+            EndAction(combat, room);
+            return;
+        }
         if (type == "magic")
         {
             // Magia: o alvo não rola contra. Vai direto para o dano.
@@ -70,6 +81,69 @@ public sealed partial class TableHub
         combat.LastEvent = new CombatEvent("attack", current.Id, target.Id, total) { Critical = combat.Critical, AbilityName = combat.AbilityName };
     }
 
+    // Ataque em área: sempre acerta (menos com 1 natural). O total vira a DT e cada alvo
+    // rola a defesa: não passou = dano inteiro e status; passou = metade; 20 natural = 1/4.
+    private static void StartAreaAttack(RoomState room, CombatState combat, Fighter current, List<Fighter> targets, Power power, int total, int? natural)
+    {
+        combat.ResetAction();
+        combat.AbilityName = power.Name;
+        combat.AbilityNotation = power.Notation;
+        combat.AttackType = power.Kind;
+        combat.DefenseSkill = power.DefenseSkill;
+        combat.PendingStatusIds = power.StatusIds.ToList();
+        combat.PendingTauntTurns = power.TauntTurns;
+        combat.Critical = natural == 20;
+        combat.AttackTotal = total;
+        combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
+        if (natural == 1)
+        {
+            current.Stats.Misses++;
+            combat.LastEvent = new CombatEvent("fumble", current.Id, null, total) { AbilityName = power.Name };
+            EndAction(combat, room);
+            return;
+        }
+        current.Stats.Hits++;
+        foreach (var target in targets)
+        {
+            combat.AreaTargets.Add(new AreaTarget { Id = target.Id });
+        }
+        combat.Step = "areaDefense";
+        combat.StepEndsUtc = DateTime.UtcNow + DefenseTime;
+        combat.LastEvent = new CombatEvent("areaAttack", current.Id, null, total) { Critical = combat.Critical, AbilityName = power.Name, Skill = power.DefenseSkill };
+    }
+
+    private static void ResolveAreaDefense(RoomState room, CombatState combat, Fighter defender, int total, int? natural)
+    {
+        var entry = combat.AreaTargets.First(area => area.Id == defender.Id);
+        entry.Defense = total;
+        entry.Fraction = natural == 20 ? 0.25 : total >= combat.AttackTotal ? 0.5 : 1;
+        combat.LastEvent = new CombatEvent("areaDefense", defender.Id, combat.Current?.Id, total) { Fraction = entry.Fraction, Skill = combat.DefenseSkill };
+        FinishAreaDefense(combat);
+    }
+
+    // Todos rolaram: vai para o dano.
+    private static void FinishAreaDefense(CombatState combat)
+    {
+        if (combat.AreaTargets.Any(area => area.Fraction is null))
+        {
+            return;
+        }
+        combat.Step = "damage";
+        combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+        combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
+    }
+
+    // Quem não rolou (tempo acabou ou o mestre passou) leva o dano inteiro.
+    private static void ForfeitAreaDefense(RoomState room, CombatState combat, string eventType)
+    {
+        foreach (var area in combat.AreaTargets.Where(area => area.Fraction is null))
+        {
+            area.Fraction = 1;
+            combat.LastEvent = new CombatEvent(eventType, combat.Current?.Id, area.Id, null);
+        }
+        FinishAreaDefense(combat);
+    }
+
     // Reflexos do alvo: 20 natural = contra-ataque; 20 no ataque ou total maior = acerto
     // (empate é da defesa).
     private static void ResolveDefense(RoomState room, CombatState combat, Fighter target, int total, int? natural)
@@ -80,7 +154,7 @@ public sealed partial class TableHub
         {
             current.Stats.Misses++;
             combat.Critical = false;
-            combat.PendingStatusId = null;
+            combat.PendingStatusIds = new List<string>();
             combat.FixedDamage = null;
             combat.Step = "counter";
             combat.CounterId = target.Id;
@@ -107,21 +181,76 @@ public sealed partial class TableHub
     }
 
     // Dano do ataque: crítico (mágico ×1,3, físico e perfuração ×1,8) antes da
-    // resistência do mesmo tipo; o status escolhido entra junto.
-    private static void ApplyAttackDamage(RoomState room, CombatState combat, Fighter target, int raw)
+    // resistência do mesmo tipo; os status entram junto. Em área (target null), cada
+    // alvo leva a parte dele.
+    private static void ApplyAttackDamage(RoomState room, CombatState combat, Fighter? target, int raw)
     {
         var current = combat.Current!;
         var type = combat.AttackType;
+        // Segunda fase do chefe: bônus de dano.
+        if (current.Phase == 2 && current.Phase2 is { } phase)
+        {
+            raw = Math.Max(0, raw + phase.DamageBonus);
+        }
         var dealt = combat.Critical ? (int)Math.Floor(raw * (type == "magic" ? 1.3 : 1.8)) : raw;
+        if (target is null)
+        {
+            var sum = 0;
+            foreach (var area in combat.AreaTargets)
+            {
+                var victim = combat.Fighters.FirstOrDefault(fighter => fighter.Id == area.Id);
+                if (victim is null)
+                {
+                    continue;
+                }
+                var fraction = area.Fraction ?? 1;
+                area.Damage = Math.Max(0, (int)Math.Floor(dealt * fraction) - ResistanceOf(room, victim, type));
+                DamageFighter(room, combat, victim, area.Damage, current);
+                sum += area.Damage;
+                var hitEvent = new CombatEvent("areaHit", current.Id, victim.Id, area.Damage) { Fraction = fraction, AbilityName = combat.AbilityName };
+                // Status só em quem levou o dano inteiro.
+                combat.LastEvent = fraction >= 1 && !victim.Dead ? WithStatuses(room, combat, current, victim, hitEvent) : hitEvent;
+            }
+            combat.LastEvent = new CombatEvent("areaDamage", current.Id, null, sum) { Critical = combat.Critical, AbilityName = combat.AbilityName };
+            SummonsFollow(room, combat, current, null);
+            EndAction(combat, room);
+            return;
+        }
         var damage = Math.Max(0, dealt - ResistanceOf(room, target, type));
         DamageFighter(room, combat, target, damage, current);
-        combat.LastEvent = new CombatEvent("damage", current.Id, target.Id, damage) { Critical = combat.Critical, AbilityName = combat.AbilityName };
-        if (combat.PendingStatusId is { } pending && !target.Dead)
-        {
-            var applied = AddStatusStack(room, combat, target, pending, current.Id);
-            combat.LastEvent = combat.LastEvent with { StatusId = pending, Immune = !applied };
-        }
+        var damageEvent = new CombatEvent("damage", current.Id, target.Id, damage) { Critical = combat.Critical, AbilityName = combat.AbilityName };
+        combat.LastEvent = target.Dead ? damageEvent : WithStatuses(room, combat, current, target, damageEvent);
+        SummonsFollow(room, combat, current, target);
         EndAction(combat, room);
+    }
+
+    // Aplica os status pendentes do ataque e anota no evento quais pegaram.
+    private static CombatEvent WithStatuses(RoomState room, CombatState combat, Fighter source, Fighter target, CombatEvent baseEvent)
+    {
+        if (combat.PendingStatusIds.Count == 0)
+        {
+            return baseEvent;
+        }
+        var applied = new List<string>();
+        var immune = new List<string>();
+        foreach (var statusId in combat.PendingStatusIds)
+        {
+            var ok = statusId == Power.Taunt ? ApplyTaunt(target, source, combat.PendingTauntTurns) : AddStatusStack(room, combat, target, statusId, source.Id);
+            (ok ? applied : immune).Add(statusId);
+        }
+        return baseEvent with { StatusIds = applied, ImmuneIds = immune, StatusId = applied.FirstOrDefault(), Immune = applied.Count == 0 };
+    }
+
+    // Provocar: o alvo precisa atacar quem provocou, por alguns turnos dele.
+    private static bool ApplyTaunt(Fighter target, Fighter source, int turns)
+    {
+        if (target.Immunities.Contains(Power.Taunt) || target.IsBoss == source.IsBoss)
+        {
+            return false;
+        }
+        target.TauntedById = source.Id;
+        target.TauntTurnsLeft = Math.Max(1, turns);
+        return true;
     }
 
     // Contra-ataque garantido (crítico na defesa): sem defesa do atacante.
@@ -142,18 +271,7 @@ public sealed partial class TableHub
         if (combat.Phase == "turns" && current is not null && current.ActionsLeft > 1 && !current.Dead && HpOf(room, current) > 0)
         {
             current.ActionsLeft--;
-            combat.Step = "act";
-            combat.TargetId = null;
-            combat.AttackTotal = 0;
-            combat.AttackType = "physical";
-            combat.Critical = false;
-            combat.PendingStatusId = null;
-            combat.AbilityName = null;
-            combat.AbilityNotation = null;
-            combat.CounterId = null;
-            combat.FixedDamage = null;
-            combat.DefenseSkill = null;
-            combat.StatusApplied = false;
+            combat.ResetAction();
             combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
             combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
             return;
@@ -180,6 +298,11 @@ public sealed partial class TableHub
     // O mestre passa a vez de quem devia defender: o dano entra garantido.
     public Task SkipDefense() => MasterCombat((room, combat) =>
     {
+        if (combat is { Phase: "turns", Step: "areaDefense" } && combat.Current is not null)
+        {
+            ForfeitAreaDefense(room, combat, "areaSkipped");
+            return;
+        }
         if (combat is not { Phase: "turns", Step: "reflex" } || combat.TargetId is null || combat.Current is null)
         {
             throw new HubException("WRONG_STEP");
@@ -217,6 +340,9 @@ public sealed partial class TableHub
         fighter.WeaponName = template.WeaponName;
         fighter.WeaponDice = template.WeaponDice;
         fighter.Immunities = new HashSet<string>(template.Immunities, StringComparer.Ordinal);
+        fighter.WeaponStatusIds = template.WeaponStatusIds.ToList();
+        fighter.WeaponTauntTurns = template.WeaponTauntTurns;
+        fighter.Phase2 = template.Phase2;
         fighter.WeaponType = template.WeaponType;
         fighter.Skills = new Dictionary<string, int>(template.Skills, StringComparer.Ordinal);
         fighter.Powers = template.Powers.Select(power => power.Normalized()).ToList();
@@ -272,7 +398,7 @@ public sealed partial class TableHub
             throw new HubException("WRONG_STEP");
         }
         var power = current.Powers.FirstOrDefault(candidate => candidate.Id == powerId) ?? throw new HubException("NO_ABILITY");
-        if (power.IsAttack)
+        if (power.Kind != "recovery")
         {
             throw new HubException("INVALID_REQUEST");
         }
@@ -303,7 +429,8 @@ public sealed partial class TableHub
     // ---------- combate automático ----------
 
     private static bool CanUse(Fighter boss, Power power) =>
-        power.EaCost <= boss.Ea
+        (!power.Phase2Only || boss.Phase == 2)
+        && power.EaCost <= boss.Ea
         && !(boss.PowerCooldowns.TryGetValue(power.Id, out var left) && left > 0)
         && !(power.UsesPerTurn > 0 && boss.PowerUses.GetValueOrDefault(power.Id) >= power.UsesPerTurn)
         && !(power.MaxUses > 0 && boss.PowerTotalUses.GetValueOrDefault(power.Id) >= power.MaxUses);
@@ -333,7 +460,7 @@ public sealed partial class TableHub
             return false;
         }
         // Defesa de um chefe automático.
-        if (combat.Step == "reflex" && combat.TargetId is not null && FindFighter(combat, combat.TargetId) is { IsBoss: true, Auto: true } defender)
+        if (combat.Step == "reflex" && combat.TargetId is not null && FindFighter(combat, combat.TargetId) is { } defender && AutoDefender(defender))
         {
             // Teste da habilidade (se o chefe não tiver a perícia, d20 sem bônus) ou Reflexos.
             var bonus = combat.DefenseSkill is { } defenseSkill ? defender.Skills.GetValueOrDefault(defenseSkill) : defender.ReflexBonus;
@@ -342,8 +469,28 @@ public sealed partial class TableHub
             ResolveDefense(room, combat, defender, defense, natural);
             return true;
         }
+        // Área: os chefes automáticos atingidos rolam a defesa deles.
+        if (combat.Step == "areaDefense")
+        {
+            var rolled = false;
+            foreach (var area in combat.AreaTargets.Where(area => area.Fraction is null).ToList())
+            {
+                if (FindFighter(combat, area.Id) is { } boss && AutoDefender(boss))
+                {
+                    var bonus = combat.DefenseSkill is { } skill ? boss.Skills.GetValueOrDefault(skill) : boss.ReflexBonus;
+                    var (defense, natural) = BossRoll(room, boss, WithBonus(bonus), "reflex");
+                    CountBossNatural(boss, natural ?? 0);
+                    ResolveAreaDefense(room, combat, boss, defense, natural);
+                    rolled = true;
+                }
+            }
+            if (rolled)
+            {
+                return true;
+            }
+        }
         // 20 na defesa do chefe automático: contra-ataca quem atacou, com a arma.
-        if (combat.Step == "counter" && combat.CounterId is not null && FindFighter(combat, combat.CounterId) is { IsBoss: true, Auto: true } counter)
+        if (combat.Step == "counter" && combat.CounterId is not null && FindFighter(combat, combat.CounterId) is { } counter && AutoDefender(counter))
         {
             ApplyCounter(room, combat, counter, counter.WeaponType,
                 BossRoll(room, counter, counter.WeaponDice.Length > 0 ? counter.WeaponDice : "0", "damage", counter.WeaponType).Total);
@@ -355,12 +502,19 @@ public sealed partial class TableHub
         }
         if (combat.Step == "act")
         {
-            BossAct(room, combat, current);
+            if (current.IsSummon)
+            {
+                SummonAct(room, combat, current);
+            }
+            else
+            {
+                BossAct(room, combat, current);
+            }
             return true;
         }
-        if (combat.Step == "damage" && combat.TargetId is not null)
+        if (combat.Step == "damage" && (combat.TargetId is not null || combat.IsArea))
         {
-            ApplyAttackDamage(room, combat, FindFighter(combat, combat.TargetId), combat.FixedDamage
+            ApplyAttackDamage(room, combat, combat.IsArea ? null : FindFighter(combat, combat.TargetId), combat.FixedDamage
                 ?? BossRoll(room, current, combat.AbilityNotation ?? "0", "damage", combat.AttackType).Total);
             return true;
         }
@@ -369,42 +523,122 @@ public sealed partial class TableHub
 
     private static void BossAct(RoomState room, CombatState combat, Fighter boss)
     {
-        // Só jogadores de pé: nunca ataca quem está caído ou morto.
-        var targets = combat.Fighters.Where(fighter => !fighter.IsBoss && !fighter.Dead && !IsDown(room, fighter) && HpOf(room, fighter) > 0).ToList();
+        // Jogadores (e summons deles) de pé: nunca ataca quem está caído ou morto.
+        var targets = Enemies(room, combat, boss);
         if (targets.Count == 0)
         {
             combat.LastEvent = new CombatEvent("passed", boss.Id, null, null);
             Advance(combat, room);
             return;
         }
+        // Carregou na vez anterior: solta agora.
+        if (boss.ChargingPowerId is { } chargingId && boss.Powers.FirstOrDefault(candidate => candidate.Id == chargingId) is { } charged)
+        {
+            BossStrike(room, combat, boss, charged, targets, release: true);
+            return;
+        }
         var usable = boss.Powers.Where(power => CanUse(boss, power)).ToList();
         // Machucado: se tem cura disponível, se cura antes de atacar.
-        var heal = usable.FirstOrDefault(power => !power.IsAttack
+        var heal = usable.FirstOrDefault(power => power.Kind == "recovery"
             && (power.RecoverStat == "ea" ? boss.Ea * 2 < boss.EaMax : boss.Hp * 2 < boss.HpMax));
         if (heal is not null)
         {
             BossHeal(room, combat, boss, heal);
             return;
         }
+        // Invocação: sem summons vivos, invoca; com alguns, de vez em quando.
+        var summon = usable.FirstOrDefault(power => power.IsSummon);
+        var alive = combat.Fighters.Count(fighter => fighter.IsSummon && fighter.OwnerId == boss.Id && !fighter.Dead);
+        if (summon is not null && alive < MaxSummonsPerOwner && (alive == 0 || RandomNumberGenerator.GetInt32(100) < 25))
+        {
+            UsePower(room, combat, boss, null, summon.Id, new List<string>());
+            SpawnSummons(room, combat, boss, summon);
+            EndAction(combat, room);
+            return;
+        }
         var attacks = usable.Where(power => power.IsAttack).ToList();
         var useAbility = attacks.Count > 0 && (boss.WeaponDice.Length == 0 || RandomNumberGenerator.GetInt32(100) < AbilityChancePercent);
-        var power = useAbility ? attacks[RandomNumberGenerator.GetInt32(attacks.Count)] : null;
-        var target = PickTarget(room, boss, targets);
-        combat.TargetId = target.Id;
-        if (power is not null)
+        var chosen = useAbility ? attacks[RandomNumberGenerator.GetInt32(attacks.Count)] : null;
+        // Provocado: ataca quem provocou (com ataque de um alvo só).
+        if (TauntLock(room, combat, boss) is not null && chosen is { IsArea: true })
         {
-            UsePower(room, combat, boss, null, power.Id, new List<string>());
+            chosen = boss.WeaponDice.Length > 0 ? null : attacks.FirstOrDefault(candidate => !candidate.IsArea);
         }
-        var type = power?.Kind ?? boss.WeaponType;
-        var skill = power?.Skill ?? (type switch { "magic" => "magia", "pierce" => "pontaria", _ => "luta" });
-        var (attack, natural) = BossRoll(room, boss, WithBonus(boss.Skills.GetValueOrDefault(skill)), "attack");
-        CountBossNatural(boss, natural ?? 0);
-        StartAttack(room, combat, boss, target, type, power?.StatusId, power, power is null, attack, natural);
+        BossStrike(room, combat, boss, chosen, targets, release: false);
     }
 
-    // Aleatório, ou "evitar quem tem menos vida": sorteio com peso pela vida atual.
+    // Ataque do chefe automático com a arma (power null) ou uma habilidade. Habilidade
+    // com carga: na primeira vez só anuncia; na vez seguinte (release) ataca.
+    private static void BossStrike(RoomState room, CombatState combat, Fighter boss, Power? power, List<Fighter> targets, bool release)
+    {
+        if (power is not null && !release)
+        {
+            UsePower(room, combat, boss, null, power.Id, new List<string>());
+            if (power.Charge)
+            {
+                boss.ChargingPowerId = power.Id;
+                combat.LastEvent = new CombatEvent("charging", boss.Id, null, null) { AbilityName = power.Name };
+                EndAction(combat, room);
+                return;
+            }
+        }
+        if (release)
+        {
+            boss.ChargingPowerId = null;
+        }
+        var taunter = TauntLock(room, combat, boss);
+        var target = taunter is not null && targets.Contains(taunter) ? taunter : PickTarget(room, boss, targets);
+        combat.TargetId = target.Id;
+        var type = power?.Kind ?? boss.WeaponType;
+        var skill = power?.Skill ?? (type switch { "magic" => "magia", "pierce" => "pontaria", _ => "luta" });
+        var bonus = boss.Skills.GetValueOrDefault(skill) + (boss.Phase == 2 ? boss.Phase2?.AttackBonus ?? 0 : 0);
+        var (attack, natural) = BossRoll(room, boss, WithBonus(bonus), "attack", label: power?.Name);
+        CountBossNatural(boss, natural ?? 0);
+        if (power is { IsArea: true })
+        {
+            // Área: todos os inimigos de pé ("todos") ou um sorteio de vários.
+            var hit = power.Area == "area" || targets.Count <= 2 ? targets
+                : targets.OrderBy(_ => RandomNumberGenerator.GetInt32(1000)).Take(RandomNumberGenerator.GetInt32(2, targets.Count + 1)).ToList();
+            StartAreaAttack(room, combat, boss, hit, power, attack, natural);
+            return;
+        }
+        StartAttack(room, combat, boss, target, type, new List<string>(), power, power is null, attack, natural);
+    }
+
+    // Defesas que o servidor rola sozinho: chefe no automático e qualquer summon.
+    private static bool AutoDefender(Fighter fighter) => fighter.IsSummon || (fighter.IsBoss && fighter.Auto);
+
+    // Chefe entrou na segunda fase (vida na porcentagem do modelo ou menos).
+    private static void CheckPhase(CombatState combat, Fighter boss)
+    {
+        if (boss is not { IsBoss: true, IsSummon: false, Phase: 1, Phase2: { } phase } || boss.HpMax <= 0 || boss.Hp <= 0)
+        {
+            return;
+        }
+        if (boss.Hp * 100 <= boss.HpMax * phase.HpPercent)
+        {
+            boss.Phase = 2;
+            if (phase.Targeting.Length > 0)
+            {
+                boss.Targeting = phase.Targeting;
+            }
+            combat.LastEvent = new CombatEvent("phaseTwo", boss.Id, null, phase.HpPercent);
+        }
+    }
+
+    // Aleatório; "evitar quem tem menos vida": sorteio com peso pela vida atual;
+    // "focar quem causou mais dano": quem mais feriu o chefe (empate, sorteio).
     private static Fighter PickTarget(RoomState room, Fighter boss, List<Fighter> targets)
     {
+        if (boss.Targeting == "mostDamage" && targets.Count > 1)
+        {
+            var most = targets.Max(target => boss.DamageFrom.GetValueOrDefault(target.Id));
+            if (most > 0)
+            {
+                var top = targets.Where(target => boss.DamageFrom.GetValueOrDefault(target.Id) == most).ToList();
+                return top[RandomNumberGenerator.GetInt32(top.Count)];
+            }
+        }
         if (boss.Targeting != "avoidWeak" || targets.Count == 1)
         {
             return targets[RandomNumberGenerator.GetInt32(targets.Count)];
@@ -438,9 +672,10 @@ public sealed partial class TableHub
         boss.Ea, boss.EaMax, boss.Actions, boss.ActionsLeft, boss.WeaponName, boss.WeaponDice, boss.WeaponType,
         new Dictionary<string, int>(boss.Skills),
         boss.Powers.Select(power => new BossPowerView(power.Id, power.Name, power.Kind, power.Notation, power.Skill, power.EaCost, power.UsesPerTurn,
-            power.Cooldown, power.MaxUses, power.StatusId, power.RecoverStat, boss.PowerTotalUses.GetValueOrDefault(power.Id),
-            boss.PowerUses.GetValueOrDefault(power.Id), boss.PowerCooldowns.GetValueOrDefault(power.Id), power.DefenseSkill, power.Description)).ToArray(),
-        boss.Auto, boss.Targeting, boss.TemplateId, boss.Immunities.ToArray());
+            power.Cooldown, power.MaxUses, power.StatusIds.ToArray(), power.RecoverStat, boss.PowerTotalUses.GetValueOrDefault(power.Id),
+            boss.PowerUses.GetValueOrDefault(power.Id), boss.PowerCooldowns.GetValueOrDefault(power.Id), power.DefenseSkill, power.Description,
+            power.Area, power.TauntTurns)).ToArray(),
+        boss.Auto, boss.Targeting, boss.TemplateId, boss.Immunities.ToArray(), boss.WeaponStatusIds.ToArray(), boss.WeaponTauntTurns);
 
     // Rolagem simples do lado do servidor (ex.: "2d6+3", "1d8-1+2"). Inválida = 0.
     public static int RollNotation(string? notation) => RollDetailed(notation).Total;
@@ -503,12 +738,16 @@ public sealed partial class TableHub
         string? damageType = null, string? label = null, int? applied = null, string? recoverStat = null)
     {
         var (total, dice, output) = RollDetailed(notation);
-        var master = room.Players.Values.FirstOrDefault(player => player.IsMaster);
+        // Summon de jogador: rola na mesa do dono, com os dados dele. Chefe e summons do
+        // chefe: na mesa do chefe, com os dados do mestre.
+        var owner = boss is { IsSummon: true, IsBoss: false } && boss.OwnerPlayerId is { } ownerId && room.Players.TryGetValue(ownerId, out var found) ? found : null;
+        var master = owner ?? room.Players.Values.FirstOrDefault(player => player.IsMaster);
         if (master is not null)
         {
             var roll = new SharedRoll(Guid.NewGuid().ToString(), master.Id, boss.Name, boss.Name, master.Id, notation, total, output,
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), false, dice.Take(MaxRollDice).ToArray(), Math.Max(0, dice.Count - MaxRollDice),
-                "crimson", "dragon", kind, null, recoverStat, damageType, 0, applied, label, false, false, boss.Id);
+                owner?.LastDiceColor ?? "crimson", owner?.LastDiceStyle ?? "dragon", kind, null, recoverStat, damageType, 0, applied, label, false, false, boss.Id,
+                SummonSeat: boss.IsSummon);
             room.PendingRolls.Add(roll);
             room.Rolls.Add(roll);
             if (room.Rolls.Count > MaxRollHistory)
@@ -524,10 +763,10 @@ public sealed partial class TableHub
 }
 
 public sealed record BossPowerView(string Id, string Name, string Kind, string Notation, string Skill, int EaCost, int UsesPerTurn,
-    int Cooldown, int MaxUses, string? StatusId, string RecoverStat, int UsedTotal, int UsedThisTurn, int CooldownLeft,
-    string? DefenseSkill, string Description);
+    int Cooldown, int MaxUses, IReadOnlyList<string> StatusIds, string RecoverStat, int UsedTotal, int UsedThisTurn, int CooldownLeft,
+    string? DefenseSkill, string Description, string Area, int TauntTurns);
 
 // Só o mestre recebe: detalhes do chefe (arma, perícias, habilidades, EA, automático).
 public sealed record BossView(int Ea, int EaMax, int Actions, int ActionsLeft, string WeaponName, string WeaponDice, string WeaponType,
     IReadOnlyDictionary<string, int> Skills, IReadOnlyList<BossPowerView> Powers, bool Auto, string Targeting, string? TemplateId,
-    IReadOnlyList<string> Immunities);
+    IReadOnlyList<string> Immunities, IReadOnlyList<string> WeaponStatusIds, int WeaponTauntTurns);

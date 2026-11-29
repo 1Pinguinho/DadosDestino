@@ -19,7 +19,7 @@ import { initShield } from './shield.js';
 import { initAmbient } from './ambient.js';
 import { applySeatLook, initSeatLookSettings } from './seatlook.js';
 import { initHome } from './home.js';
-import { sheetLabel, skillTest } from './sheet.js';
+import { powerStatuses, sheetLabel, skillTest } from './sheet.js';
 import { playTurn } from './sound.js';
 
 initSettings();
@@ -262,78 +262,167 @@ function removeSeat(playerId) {
   }
 }
 
-// Mesa onde a rolagem aparece: a do chefe (rolagens do mestre ou do automático por ele)
-// ou a do jogador alvo.
+// Mesa onde a rolagem aparece: a do chefe ou a do summon (rolagens do mestre ou do
+// servidor por eles) ou a do jogador alvo.
 function seatKey(roll) {
-  return roll?.seatFighterId ? `boss:${roll.seatFighterId}` : roll?.targetPlayerId;
+  if (roll?.seatFighterId) {
+    return `${roll.summonSeat ? 'summon' : 'boss'}:${roll.seatFighterId}`;
+  }
+  return roll?.targetPlayerId;
 }
 
-// ---------- mesas dos chefes ----------
-// Cada chefe no combate tem a própria mesa, numa seção acima dos jogadores, com a
-// aparência da mesa do mestre e o nome do chefe. As rolagens dele caem ali.
+// ---------- mesas do combate: chefes e summons ----------
+// Cada chefe tem a própria mesa numa seção acima dos jogadores (com a aparência da
+// mesa do mestre e o nome do chefe), e os summons dele ficam ao lado. Os summons de
+// um jogador ficam embaixo da mesa dele, um abaixo do outro. As rolagens caem ali.
 const bossSection = document.querySelector('#boss-section');
 const bossSeats = document.querySelector('#boss-seats');
-let bossFighters = [];
+let combatFighters = [];
+const bossGroups = new Map();
+
+function fillCombatSeat(entry, fighter, { look, color, avatar, tag, lastRoll }) {
+  entry.seat.classList.toggle('is-defeated', Boolean(fighter.defeated || fighter.dead));
+  entry.seat.dataset.color = color || '';
+  applySeatLook(entry.seat, look);
+  if (entry.avatarKey !== avatar) {
+    entry.avatarKey = avatar;
+    entry.avatar.replaceChildren();
+    entry.avatar.textContent = avatar;
+  }
+  entry.name.textContent = fighter.name;
+  entry.presence.textContent = [tag, fighter.defeated ? t('combat.defeated') : ''].filter(Boolean).join(' · ');
+  const summonEa = fighter.summon?.eaMax > 0;
+  updateSeatStatus(entry, {
+    hp: fighter.hp, hpMax: fighter.hpMax, ea: fighter.summon?.ea || 0, eaMax: fighter.summon?.eaMax || 0,
+    hasEa: Boolean(summonEa), names: { hp: t('stat.hp'), ea: t('stat.ea') },
+  });
+  entry.seat.querySelector('.seat-conditions-summon')?.remove();
+  if (fighter.statuses?.length || fighter.tauntedById) {
+    const icons = document.createElement('span');
+    icons.className = 'status-badges seat-conditions-summon';
+    icons.textContent = [...(fighter.statuses || []).map((effect) => `${STATUS_ICONS[effect.id] || '•'}${effect.stacks > 1 ? effect.stacks : ''}`),
+      fighter.tauntedById ? STATUS_ICONS.provocar : ''].join(' ');
+    entry.seat.querySelector('.seat-details')?.append(icons);
+  }
+  if (!entry.animator.isPlaying()) {
+    const rollId = lastRoll?.id || '';
+    if (entry.shownRollId !== rollId) {
+      entry.shownRollId = rollId;
+      entry.animator.show(lastRoll ? animationSource(lastRoll) : null);
+    }
+    showSeatRoll(entry, lastRoll);
+  }
+}
+
+function focusButtonFor(entry, key) {
+  if (entry.actionsKey) {
+    return;
+  }
+  entry.actionsKey = 'combat';
+  const focusButton = document.createElement('button');
+  focusButton.type = 'button';
+  focusButton.className = 'seat-action seat-focus';
+  focusButton.addEventListener('click', () => {
+    focusedPlayerId = focusedPlayerId === key ? '' : key;
+    updateTableFocus();
+  });
+  entry.actions.replaceChildren(focusButton);
+}
+
+const summonTag = (fighter) => [t('summon.tag'), fighter.summon?.roundsLeft ? t('summon.roundsLeft', { rounds: fighter.summon.roundsLeft }) : ''].filter(Boolean).join(' · ');
 
 function renderBossSeats() {
   const master = (partyState.players || []).find((player) => player.isMaster);
   const latest = new Map(partyState.rolls.filter((roll) => roll.seatFighterId).map((roll) => [seatKey(roll), roll]));
-  const keys = new Set(bossFighters.map((fighter) => `boss:${fighter.id}`));
+  const bosses = combatFighters.filter((fighter) => fighter.isBoss && !fighter.summon);
+  const summons = combatFighters.filter((fighter) => fighter.summon && !fighter.dead);
+  const keys = new Set([...bosses.map((fighter) => `boss:${fighter.id}`), ...summons.map((fighter) => `summon:${fighter.id}`)]);
   for (const key of [...seats.keys()]) {
-    if (key.startsWith('boss:') && !keys.has(key)) {
+    if ((key.startsWith('boss:') || key.startsWith('summon:')) && !keys.has(key)) {
       removeSeat(key);
     }
   }
-  bossSection.hidden = bossFighters.length === 0;
-  bossFighters.forEach((fighter, index) => {
+  for (const [id, group] of [...bossGroups]) {
+    if (!bosses.some((fighter) => fighter.id === id)) {
+      group.root.remove();
+      bossGroups.delete(id);
+    }
+  }
+  bossSection.hidden = bosses.length === 0;
+  bosses.forEach((fighter, index) => {
+    let group = bossGroups.get(fighter.id);
+    if (!group) {
+      const root = document.createElement('div');
+      root.className = 'boss-group';
+      const side = document.createElement('div');
+      side.className = 'boss-group-summons';
+      root.append(side);
+      group = { root, side };
+      bossGroups.set(fighter.id, group);
+    }
+    if (bossSeats.children[index] !== group.root) {
+      bossSeats.insertBefore(group.root, bossSeats.children[index] || null);
+    }
     const key = `boss:${fighter.id}`;
     const entry = seats.get(key) || createSeat(key);
-    if (bossSeats.children[index] !== entry.seat) {
-      bossSeats.insertBefore(entry.seat, bossSeats.children[index] || null);
-    }
     entry.seat.classList.add('boss-seat');
-    entry.seat.classList.toggle('is-defeated', Boolean(fighter.defeated));
-    entry.seat.dataset.color = master?.color || '';
-    applySeatLook(entry.seat, master?.look);
-    if (entry.avatarKey !== 'boss') {
-      entry.avatarKey = 'boss';
-      entry.avatar.textContent = '☠';
+    if (group.root.firstElementChild !== entry.seat) {
+      group.root.insertBefore(entry.seat, group.root.firstElementChild);
     }
-    entry.name.textContent = fighter.name;
-    entry.presence.textContent = [t('boss.seatTag'), fighter.defeated ? t('combat.defeated') : ''].filter(Boolean).join(' · ');
-    updateSeatStatus(entry, { hp: fighter.hp, hpMax: fighter.hpMax, hasEa: false, names: { hp: t('stat.hp') } });
-    if (!entry.actionsKey) {
-      entry.actionsKey = 'boss';
-      const focusButton = document.createElement('button');
-      focusButton.type = 'button';
-      focusButton.className = 'seat-action seat-focus';
-      focusButton.addEventListener('click', () => {
-        focusedPlayerId = focusedPlayerId === key ? '' : key;
-        updateTableFocus();
-      });
-      entry.actions.replaceChildren(focusButton);
-    }
-    const lastRoll = latest.get(key);
-    if (!entry.animator.isPlaying()) {
-      const rollId = lastRoll?.id || '';
-      if (entry.shownRollId !== rollId) {
-        entry.shownRollId = rollId;
-        entry.animator.show(lastRoll ? animationSource(lastRoll) : null);
-      }
-      showSeatRoll(entry, lastRoll);
-    }
+    focusButtonFor(entry, key);
+    fillCombatSeat(entry, fighter, { look: master?.look, color: master?.color, avatar: '☠', tag: t('boss.seatTag'), lastRoll: latest.get(key) });
+    placeSummons(group.side, summons.filter((summon) => summon.summon.ownerId === fighter.id), master, latest);
+    group.root.classList.toggle('has-summons', group.side.children.length > 0);
   });
-  bossSeats.classList.toggle('is-solo', bossFighters.length === 1);
+  // Summons dos jogadores: embaixo da mesa do dono.
+  for (const player of partyState.players || []) {
+    const entry = seats.get(player.id);
+    if (!entry) {
+      continue;
+    }
+    const owner = combatFighters.find((fighter) => !fighter.isBoss && !fighter.summon && fighter.playerId === player.id);
+    const mine = owner ? summons.filter((summon) => summon.summon.ownerId === owner.id) : [];
+    let box = entry.seat.querySelector(':scope > .seat-summons');
+    if (!box && mine.length) {
+      box = document.createElement('div');
+      box.className = 'seat-summons';
+      entry.seat.append(box);
+    }
+    if (box) {
+      placeSummons(box, mine, player, latest);
+      box.hidden = mine.length === 0;
+    }
+  }
+  bossSeats.classList.toggle('is-solo', bosses.length === 1);
   updateTableFocus();
 }
 
+// Mesinhas dos summons (menores), na ordem em que nasceram.
+function placeSummons(container, list, owner, latest) {
+  list.forEach((fighter, index) => {
+    const key = `summon:${fighter.id}`;
+    const entry = seats.get(key) || createSeat(key);
+    entry.seat.classList.add('summon-seat');
+    entry.actionsKey ||= 'summon';
+    if (container.children[index] !== entry.seat) {
+      container.insertBefore(entry.seat, container.children[index] || null);
+    }
+    fillCombatSeat(entry, fighter, { look: owner?.look, color: owner?.color, avatar: '✦', tag: summonTag(fighter), lastRoll: latest.get(key) });
+  });
+  for (const child of [...container.children].slice(list.length)) {
+    if (!list.some((fighter) => `summon:${fighter.id}` === child.dataset.playerId)) {
+      child.remove();
+    }
+  }
+}
+
 window.addEventListener('room-combat', (event) => {
-  bossFighters = (event.detail?.fighters || []).filter((fighter) => fighter.isBoss);
+  combatFighters = event.detail?.fighters || [];
   renderBossSeats();
 });
 window.addEventListener('room-state', (event) => {
   if (!event.detail?.code) {
-    bossFighters = [];
+    combatFighters = [];
     renderBossSeats();
   }
 });
@@ -391,7 +480,7 @@ function renderPartyTable(room) {
 
   partySeats.querySelector('.table-empty')?.remove();
   for (const playerId of [...seats.keys()]) {
-    if (!players.some((player) => player.id === playerId)) {
+    if (!playerId.includes(":") && !players.some((player) => player.id === playerId)) {
       removeSeat(playerId);
     }
   }
@@ -914,18 +1003,20 @@ const signed = (value) => (value ? (value > 0 ? `+${value}` : String(value)) : '
 
 function useAbility(sheet, power) {
   const state = combat.powerState();
-  if (power.kind !== 'recovery' && state.inCombat) {
+  if (power.kind !== 'recovery' && power.kind !== 'summon' && state.inCombat) {
     if (!state.myTurnAct) {
       showFeedback('power.notYourTurn');
       return;
     }
-    if (!state.targetEnemy) {
+    // Área "todos" não precisa de alvo; "vários" precisa de pelo menos um marcado.
+    const needsTarget = power.area === 'area' ? false : power.area === 'multi' ? !state.targetEnemy && !state.chosenCount : !state.targetEnemy;
+    if (needsTarget) {
       showFeedback('power.chooseTarget');
       return;
     }
     const notation = `1d20${signed(skillTest(sheet, power.skill))}`;
     notationInput.value = notation;
-    rollDice(notation, { kind: 'attack', abilityId: power.id, damageType: power.kind, statusId: power.statusId || null });
+    rollDice(notation, { kind: 'attack', abilityId: power.id, damageType: power.kind });
     return;
   }
   if (state.inCombat && !state.myTurnAct) {
@@ -961,7 +1052,7 @@ function renderPowers() {
     button.className = 'quick-chip power-chip';
     button.dataset.kind = power.kind === 'recovery' ? 'recovery' : power.kind;
     const label = document.createElement('span');
-    label.textContent = `${power.statusId ? `${STATUS_ICONS[power.statusId] || ''} ` : ''}${power.name}`;
+    label.textContent = `${powerStatuses(power).map((id) => STATUS_ICONS[id] || '').join('')}${powerStatuses(power).length ? ' ' : ''}${power.area === 'area' || power.area === 'multi' ? '◎ ' : ''}${power.name}`;
     const meta = document.createElement('b');
     const cooldown = state.cooldowns[power.id] || 0;
     const uses = state.uses[power.id] || 0;

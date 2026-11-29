@@ -299,7 +299,7 @@ public sealed class AccountStore
             {
                 return null;
             }
-            var block = stat switch { "hp" => sheet.Hp, "ea" => sheet.Ea, "san" => sheet.San, "vig" => sheet.Vig, _ => null };
+            var block = stat switch { "hp" => sheet.Hp, "ea" => sheet.Ea, "san" => sheet.San, _ => null };
             if (block is null)
             {
                 return null;
@@ -331,25 +331,6 @@ public sealed class AccountStore
         return clean;
     }
 
-    // Sistemas personalizados do mestre.
-    public List<CustomSystem> Systems(string accountId)
-    {
-        lock (gate)
-        {
-            return CustomSystem.NormalizeList(ReadJson<List<CustomSystem>>(Path.Combine(folder, accountId, "sistemas.json")));
-        }
-    }
-
-    public List<CustomSystem> SaveSystems(string accountId, List<CustomSystem>? systems)
-    {
-        var clean = CustomSystem.NormalizeList(systems);
-        lock (gate)
-        {
-            WriteAtomic(Path.Combine(AccountFolder(accountId), "sistemas.json"), JsonSerializer.SerializeToUtf8Bytes(clean, Json));
-        }
-        return clean;
-    }
-
     // Resumo da ficha ativa para a mesa (barras de HP e EA), sem copiar o documento todo.
     public SheetStatus? Status(string accountId)
     {
@@ -366,10 +347,6 @@ public sealed class AccountStore
                 if (sheet.Labels.TryGetValue($"stat.{stat}", out var renamed))
                 {
                     names[stat] = renamed;
-                }
-                else if (sheet.Template?.StatNames.TryGetValue(stat, out var custom) == true && custom.Length > 0)
-                {
-                    names[stat] = custom;
                 }
             }
             return new SheetStatus(sheet.Id, sheet.Name, sheet.Hp.Current, sheet.Hp.Max, sheet.Ea.Current, sheet.Ea.Max,

@@ -42,10 +42,6 @@ public sealed partial class TableHub
     // durante o passo do dano (uma vez por ação).
     public Task ApplyStatus(string fighterId, string statusId) => CombatAction((room, combat, actor) =>
     {
-        if (room.System != "abismo")
-        {
-            throw new HubException("INVALID_REQUEST");
-        }
         var rule = StatusRules.FirstOrDefault(candidate => candidate.Id == statusId) ?? throw new HubException("INVALID_REQUEST");
         var target = FindFighter(combat, fighterId);
         var current = combat.Current;
@@ -129,6 +125,7 @@ public sealed partial class TableHub
             }
             DamageFighter(room, combat, fighter, damage, combat.Fighters.FirstOrDefault(candidate => candidate.Id == effect.SourceId));
             combat.LastTicks.Add(new StatusTick(fighter.Id, rule.Id, damage, false));
+            combat.LastEvent = new CombatEvent("statusTick", effect.SourceId, fighter.Id, damage) { StatusId = rule.Id };
             effect.TurnsLeft--;
             if (effect.TurnsLeft <= 0)
             {
@@ -148,6 +145,7 @@ public sealed partial class TableHub
         if (source is not null)
         {
             source.Stats.Dealt += dealt;
+            target.DamageFrom[source.Id] = target.DamageFrom.GetValueOrDefault(source.Id) + dealt;
         }
         if (before > 0 && after <= 0)
         {
@@ -155,6 +153,12 @@ public sealed partial class TableHub
             target.PenaltyArmed = false;
             target.Helped = false;
         }
+        // Summon com a vida em 0 morre (sai da ordem no fim da vez).
+        if (target.IsSummon && after <= 0 && !target.Dead)
+        {
+            target.Dead = true;
+        }
+        CheckPhase(combat, target);
         if (TryAccount(room, target) is { } accountId)
         {
             combat.ChangedAccounts.Add(accountId);
@@ -211,7 +215,7 @@ public sealed partial class TableHub
     }
 
     private static string NameOf(RoomState room, Fighter fighter) =>
-        fighter.IsBoss ? fighter.Name
+        fighter.LocalHp ? fighter.Name
         : fighter.PlayerId is not null && room.Players.TryGetValue(fighter.PlayerId, out var player)
             ? (string.IsNullOrEmpty(player.CharacterName) ? player.Name : player.CharacterName)
             : "?";

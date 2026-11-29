@@ -73,8 +73,7 @@ public sealed record RoomRoster(
     int MaxSpectators,
     IReadOnlyList<RoomPlayer> Players,
     IReadOnlyList<RoomSpectator> Spectators,
-    string System = "abismo",
-    CustomSystem? CustomSystem = null);
+    string System = "abismo");
 
 public sealed record RoomSnapshot(
     string Code,
@@ -96,8 +95,7 @@ public sealed record RoomSnapshot(
     CombatView? Combat,
     IReadOnlyList<BlindRequestView> BlindRequests,
     string Ambient,
-    string System = "abismo",
-    CustomSystem? CustomSystem = null);
+    string System = "abismo");
 
 // Mensagem do chat da sala. Color vazio = espectador. Fica guardada até a sala fechar.
 // Summary: o resumo do combate (mensagem automática ao encerrar).
@@ -125,7 +123,7 @@ public sealed record RollDie(int Sides, double Value, double Natural, bool Used)
 // Applied: quanto foi aplicado de verdade na ficha (ex.: cura limitada pela vida máxima).
 public sealed record SharedRoll(string Id, string PlayerId, string Player, string CharacterName, string TargetPlayerId, string Notation, double Total, string Output, long Timestamp, bool IsPrivate, IReadOnlyList<RollDie> Dice, int ExtraDice, string DiceColor, string DiceStyle,
     string Kind, string? EffectTargetId, string? RecoverStat, string? DamageType, int ManaCost, int? Applied,
-    string? Label = null, bool BlindSees = false, bool Hidden = false, string? SeatFighterId = null);
+    string? Label = null, bool BlindSees = false, bool Hidden = false, string? SeatFighterId = null, bool SummonSeat = false);
 
 // Teste às cegas pedido pelo mestre (Label: o nome do teste, ex.: "Percepção").
 // SkillId: perícia da ficha do jogador; Notation: rolagem livre quando não é perícia.

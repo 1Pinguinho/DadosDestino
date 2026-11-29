@@ -1241,3 +1241,50 @@ html.reduce-motion .seat-weather { display: none; }
 .power-description { width: 100%; min-height: 44px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--field); color: var(--ink); font: 12px/1.45 var(--serif); resize: vertical; }
 .boss-immunities { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .boss-immunity { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font: 11px var(--serif); cursor: pointer; }
+/* 2.8: chefes com os summons ao lado; summons dos jogadores embaixo da mesa. */
+.boss-seats > .boss-group { display: flex; gap: 10px; align-items: stretch; min-width: 0; }
+.boss-seats > .boss-group > .boss-seat { flex: 1 1 auto; min-width: 0; }
+.boss-group-summons { display: flex; flex-direction: column; gap: 8px; width: min(42%, 230px); flex: 0 0 auto; }
+.boss-group-summons:empty { display: none; }
+.boss-seats.is-solo > .boss-group { grid-column: 1 / -1; }
+.seat-summons { display: grid; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.seat-summons[hidden] { display: none; }
+.player-seat.summon-seat { padding: 8px 10px; gap: 4px; border-style: dashed; box-shadow: none; }
+.summon-seat .seat-stage { min-height: 70px; padding: 4px 0 2px; transform: scale(.8); transform-origin: center; }
+.summon-seat .seat-avatar { width: 26px; height: 26px; font-size: 13px; }
+.summon-seat .seat-name { font-size: 13px; }
+.summon-seat .seat-foot { font-size: 10px; }
+.summon-seat .seat-waiting { font-size: 11px; margin: 2px 0; }
+.summon-seat.is-defeated { opacity: .5; filter: grayscale(.6); }
+.party-table.has-focus .summon-seat { opacity: 1; transform: none; }
+.seat-conditions-summon { font-size: 12px; }
+.combat-chip.is-summon { opacity: .85; border-style: dashed; }
+@media (max-width: 640px) {
+  .boss-seats > .boss-group { flex-direction: column; }
+  .boss-group-summons { width: 100%; }
+}
+/* Registro do combate. */
+.combat-log { border-top: 1px solid var(--line); padding-top: 6px; }
+.combat-log > summary { cursor: pointer; color: var(--muted); font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.combat-log-round { margin-top: 6px; }
+.combat-log-title { display: block; color: var(--muted); font: 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.combat-log ol { margin: 2px 0 0; padding-left: 18px; max-height: 220px; overflow-y: auto; font: 12px/1.5 var(--serif); }
+/* Área: marcar alvos. */
+.area-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.area-picker .combat-button[aria-pressed='true'] { border-color: var(--warm); color: var(--warm); }
+/* Editor de habilidades: status, carga/fase e summon. */
+.power-card .status-picker { display: grid; gap: 4px; margin-top: 6px; }
+.status-taunt { max-width: 160px; }
+.power-flags { gap: 14px; }
+.power-check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font: 12px var(--serif); cursor: pointer; }
+.summon-editor { display: grid; gap: 6px; margin-top: 8px; padding: 8px; border: 1px dashed var(--line); border-radius: 4px; }
+.summon-abilities { display: grid; gap: 6px; }
+.summon-ability { display: grid; gap: 4px; padding: 6px; border: 1px solid var(--line); border-radius: 3px; background: var(--field); }
+.boss-phase { display: grid; gap: 8px; }
+/* Mesinhas dos summons: compactas, sem a decoração da mesa grande. */
+.party-seats:has(.seat-summons:not([hidden])) { align-items: start; }
+.player-seat:has(> .seat-summons:not([hidden]))::before { display: none; }
+.player-seat.summon-seat::before, .player-seat.summon-seat::after { display: none; }
+.summon-seat .seat-waiting { flex: 0 0 auto; min-height: 0; padding: 6px 0; }
+.summon-seat:not(.has-roll) .seat-stage { display: none; }
+.summon-seat .seat-head { gap: 8px; }

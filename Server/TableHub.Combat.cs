@@ -207,13 +207,58 @@ public sealed partial class TableHub
             throw new HubException("WRONG_STEP");
         }
         var target = FindFighter(combat, fighterId);
-        if (target == current || target.Dead || (target.IsBoss && target.Hp <= 0))
+        if (target == current || target.Dead || (target.LocalHp && target.Hp <= 0))
         {
             throw new HubException("TARGET_UNAVAILABLE");
+        }
+        // Provocado: só pode mirar em quem provocou (para socorrer um aliado caído, pode).
+        if (TauntLock(room, combat, current) is { } taunter && taunter != target && !IsDown(room, target))
+        {
+            throw new HubException("TAUNTED");
         }
         combat.TargetId = target.Id;
         combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
     });
+
+    // Marca ou desmarca um alvo para uma habilidade em área de vários alvos.
+    public Task ToggleAreaTarget(string fighterId) => TurnAction((room, combat, current, actor) =>
+    {
+        if (combat.Step != "act")
+        {
+            throw new HubException("WRONG_STEP");
+        }
+        var target = FindFighter(combat, fighterId);
+        if (!Enemies(room, combat, current).Contains(target))
+        {
+            throw new HubException("TARGET_UNAVAILABLE");
+        }
+        if (!combat.ChosenTargets.Remove(target.Id))
+        {
+            combat.ChosenTargets.Add(target.Id);
+        }
+        combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+    });
+
+    // Quem provocou o lutador (se ainda puder ser alvo).
+    private static Fighter? TauntLock(RoomState room, CombatState combat, Fighter fighter)
+    {
+        if (fighter.TauntedById is not { } id)
+        {
+            return null;
+        }
+        var taunter = combat.Fighters.FirstOrDefault(candidate => candidate.Id == id);
+        if (taunter is null || taunter.Dead || IsDown(room, taunter) || HpOf(room, taunter) <= 0)
+        {
+            fighter.TauntedById = null;
+            fighter.TauntTurnsLeft = 0;
+            return null;
+        }
+        return taunter;
+    }
+
+    // Inimigos de pé de quem ataca (chefe → jogadores; jogador → chefes).
+    private static List<Fighter> Enemies(RoomState room, CombatState combat, Fighter attacker) =>
+        combat.Fighters.Where(fighter => fighter.IsBoss != attacker.IsBoss && !fighter.Dead && !IsDown(room, fighter) && HpOf(room, fighter) > 0).ToList();
 
     public Task PassTurn() => TurnAction((room, combat, current, actor) =>
     {
@@ -221,6 +266,11 @@ public sealed partial class TableHub
         if (combat.Step == "reflex" && actor.IsMaster && combat.TargetId is not null)
         {
             ForfeitDefense(room, combat, "hitSkipped");
+            return;
+        }
+        if (combat.Step == "areaDefense" && actor.IsMaster)
+        {
+            ForfeitAreaDefense(room, combat, "areaSkipped");
             return;
         }
         combat.LastEvent = new CombatEvent("passed", current.Id, null, null);
@@ -268,32 +318,90 @@ public sealed partial class TableHub
             case "attack":
             {
                 var current = RequireTurn(combat!, actor, "act");
-                var target = combat!.TargetId is null ? throw new HubException("CHOOSE_TARGET") : FindFighter(combat, combat.TargetId);
-                if (IsDown(room, target))
+                var weapon = current.IsBoss && roll.AbilityId == "weapon";
+                var preview = roll.AbilityId is not null && !weapon ? current.Powers.FirstOrDefault(candidate => candidate.Id == roll.AbilityId)
+                    ?? (actor.AccountId is { } accountId ? AccountStore.Instance.ReadActive(accountId, sheet => sheet.Powers.FirstOrDefault(candidate => candidate.Id == roll.AbilityId)) : null)
+                    : null;
+                List<Fighter> areaTargets = new();
+                Fighter? target = null;
+                if (preview is { IsArea: true })
                 {
-                    throw new HubException("TARGET_UNAVAILABLE");
+                    // Área: todos os inimigos, ou os marcados (mais o alvo escolhido).
+                    var enemies = Enemies(room, combat!, current);
+                    areaTargets = preview.Area == "area" ? enemies
+                        : enemies.Where(enemy => combat!.ChosenTargets.Contains(enemy.Id) || enemy.Id == combat.TargetId).ToList();
+                    if (areaTargets.Count == 0)
+                    {
+                        throw new HubException("CHOOSE_TARGET");
+                    }
+                }
+                else
+                {
+                    target = combat!.TargetId is null ? throw new HubException("CHOOSE_TARGET") : FindFighter(combat, combat.TargetId);
+                    if (IsDown(room, target))
+                    {
+                        throw new HubException("TARGET_UNAVAILABLE");
+                    }
+                    if (TauntLock(room, combat, current) is { } taunter && taunter != target)
+                    {
+                        throw new HubException("TAUNTED");
+                    }
                 }
                 // Tipo do ataque e status escolhidos antes de rolar (ou os da habilidade usada,
-                // ou a arma do chefe, que tem dano fixo).
+                // ou a arma do chefe).
                 var type = DamageTypes.Contains(roll.DamageType) ? roll.DamageType! : "physical";
-                var statusId = roll.StatusId is not null && Power.StatusIds.Contains(roll.StatusId) ? roll.StatusId : null;
+                var statusIds = Power.CleanStatuses(new[] { roll.StatusId }).Where(id => id != Power.Taunt).ToList();
                 Power? power = null;
-                var weapon = current.IsBoss && roll.AbilityId == "weapon";
-                if (roll.AbilityId is not null && !weapon)
+                if (roll.AbilityId is not null && !weapon && current.IsBoss && current.ChargingPowerId == roll.AbilityId && preview is not null)
                 {
-                    power = UsePower(room, combat, current, actor, roll.AbilityId, changedAccounts);
+                    // Solta a habilidade carregada na vez anterior (já foi paga).
+                    power = preview;
+                    current.ChargingPowerId = null;
+                }
+                else if (roll.AbilityId is not null && !weapon)
+                {
+                    power = UsePower(room, combat!, current, actor, roll.AbilityId, changedAccounts);
                     if (!power.IsAttack)
                     {
                         throw new HubException("INVALID_ROLL");
                     }
+                    if (power.Charge && current.IsBoss)
+                    {
+                        // Carga: anuncia agora e solta na próxima vez do chefe.
+                        current.ChargingPowerId = power.Id;
+                        combat!.LastEvent = new CombatEvent("charging", current.Id, null, null) { AbilityName = power.Name };
+                        EndAction(combat, room);
+                        return true;
+                    }
+                }
+                if (current.Phase == 2 && current.Phase2 is { } phase)
+                {
+                    total += phase.AttackBonus;
                 }
                 CountNatural(current, roll);
-                StartAttack(room, combat, current, target, type, statusId, power, weapon, total, NaturalD20(roll));
+                if (power is { IsArea: true })
+                {
+                    StartAreaAttack(room, combat!, current, areaTargets, power, total, NaturalD20(roll));
+                }
+                else
+                {
+                    StartAttack(room, combat!, current, target!, type, statusIds, power, weapon, total, NaturalD20(roll));
+                }
                 return true;
             }
             case "reflex":
             {
-                if (combat!.Phase != "turns" || combat.Step != "reflex" || combat.TargetId is null)
+                if (combat!.Phase == "turns" && combat.Step == "areaDefense")
+                {
+                    // Área: cada alvo rola a própria defesa contra a DT.
+                    var pending = combat.AreaTargets.Where(area => area.Fraction is null).Select(area => FindFighter(combat, area.Id)).Where(fighter => Controls(actor, fighter)).ToList();
+                    var defender = pending.FirstOrDefault(fighter => fighter.Id == (roll.SeatFighterId ?? roll.EffectTargetId)) ?? pending.FirstOrDefault()
+                        ?? throw new HubException("NOT_YOUR_TURN");
+                    CountNatural(defender, roll);
+                    ResolveAreaDefense(room, combat, defender, total, NaturalD20(roll));
+                    return true;
+                }
+                if (combat.Phase != "turns" || combat.Step != "reflex" || combat.TargetId is null)
                 {
                     throw new HubException("WRONG_STEP");
                 }
@@ -320,19 +428,19 @@ public sealed partial class TableHub
                     ApplyCounter(room, combat, counter, DamageTypes.Contains(roll.DamageType) ? roll.DamageType! : "physical", total);
                     return true;
                 }
-                if (combat.Step != "damage" || current is null || !Controls(actor, current) || combat.TargetId is null)
+                if (combat.Step != "damage" || current is null || !Controls(actor, current) || (combat.TargetId is null && !combat.IsArea))
                 {
                     // Dano fora do passo certo: só uma rolagem, sem efeito.
                     return false;
                 }
-                ApplyAttackDamage(room, combat, FindFighter(combat, combat.TargetId), total);
+                ApplyAttackDamage(room, combat, combat.IsArea ? null : FindFighter(combat, combat.TargetId), total);
                 return true;
             }
             case "medicine":
             {
                 var current = RequireTurn(combat!, actor, "act");
                 var target = combat!.TargetId is null ? throw new HubException("CHOOSE_TARGET") : FindFighter(combat, combat.TargetId);
-                if (target.IsBoss || target.Dead || !IsDown(room, target))
+                if (target.LocalHp || target.Dead || !IsDown(room, target))
                 {
                     throw new HubException("TARGET_UNAVAILABLE");
                 }
@@ -429,22 +537,20 @@ public sealed partial class TableHub
         if (tick && room is not null && combat.Phase == "turns" && combat.Current is { Dead: false } outgoing)
         {
             TickStatuses(room, combat, outgoing);
+            // Provocar conta os turnos de quem foi provocado.
+            if (outgoing.TauntedById is not null && --outgoing.TauntTurnsLeft <= 0)
+            {
+                outgoing.TauntedById = null;
+                outgoing.TauntTurnsLeft = 0;
+            }
         }
         if (room is not null)
         {
-            combat.Fighters.RemoveAll(fighter => fighter.PlayerId is not null && !room.Players.ContainsKey(fighter.PlayerId));
+            // Quem saiu da sala, summons mortos e summons de quem saiu.
+            RemoveFighters(combat, fighter => (fighter.PlayerId is not null && !room.Players.ContainsKey(fighter.PlayerId))
+                || (fighter.IsSummon && (fighter.Dead || !combat.Fighters.Any(owner => owner.Id == fighter.OwnerId))));
         }
-        combat.Step = "act";
-        combat.TargetId = null;
-        combat.AttackTotal = 0;
-        combat.AttackType = "physical";
-        combat.Critical = false;
-        combat.PendingStatusId = null;
-        combat.AbilityName = null;
-        combat.AbilityNotation = null;
-        combat.CounterId = null;
-        combat.FixedDamage = null;
-        combat.DefenseSkill = null;
+        combat.ResetAction();
         combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
         if (combat.Fighters.Count == 0)
         {
@@ -458,10 +564,28 @@ public sealed partial class TableHub
             {
                 combat.TurnIndex = 0;
                 combat.Round++;
+                if (room is not null)
+                {
+                    NewRound(room, combat);
+                }
+                if (combat.Fighters.Count == 0)
+                {
+                    return;
+                }
             }
             var fighter = combat.Fighters[combat.TurnIndex];
-            if (fighter.Dead || (fighter.IsBoss && fighter.Hp <= 0))
+            if (fighter.Dead || (fighter.LocalHp && fighter.Hp <= 0))
             {
+                continue;
+            }
+            // Summons de jogador não têm vez (batem junto com o dono); os do chefe só jogam a
+            // partir da rodada seguinte à que nasceram. Os status deles contam mesmo assim.
+            if (fighter.IsSummon && (!fighter.IsBoss || fighter.SummonedRound >= combat.Round))
+            {
+                if (room is not null && !fighter.IsBoss && steps < combat.Fighters.Count)
+                {
+                    TickStatuses(room, combat, fighter);
+                }
                 continue;
             }
             if (room is not null && IsDown(room, fighter))
@@ -518,6 +642,11 @@ public sealed partial class TableHub
                     // O alvo não reagiu a tempo: o ataque entra.
                     ForfeitDefense(room, combat, "hitTimeout");
                 }
+                else if (combat.Step == "areaDefense" && current is not null)
+                {
+                    // Área: quem não rolou a tempo leva o dano inteiro.
+                    ForfeitAreaDefense(room, combat, "areaTimeout");
+                }
                 else if (combat.Step == "counter")
                 {
                     // Quem ia contra-atacar não rolou a tempo: perde o contra-ataque.
@@ -549,7 +678,7 @@ public sealed partial class TableHub
     }
 
     private static bool Controls(PlayerState actor, Fighter fighter) =>
-        fighter.IsBoss ? actor.IsMaster : fighter.PlayerId == actor.Id;
+        fighter.IsBoss ? actor.IsMaster : fighter.IsSummon ? fighter.OwnerPlayerId == actor.Id : fighter.PlayerId == actor.Id;
 
     private static Fighter RequireTurn(CombatState combat, PlayerState actor, string step)
     {
@@ -576,15 +705,15 @@ public sealed partial class TableHub
         fighter.PlayerId is not null && room.Players.TryGetValue(fighter.PlayerId, out var player) ? player.AccountId : null;
 
     private static int HpOf(RoomState room, Fighter fighter) =>
-        fighter.IsBoss ? fighter.Hp : TryAccount(room, fighter) is { } accountId ? AccountStore.Instance.Status(accountId)?.Hp ?? 0 : 0;
+        fighter.LocalHp ? fighter.Hp : TryAccount(room, fighter) is { } accountId ? AccountStore.Instance.Status(accountId)?.Hp ?? 0 : 0;
 
     private static bool IsDown(RoomState room, Fighter fighter) =>
-        !fighter.IsBoss && TryAccount(room, fighter) is { } accountId
+        !fighter.LocalHp && TryAccount(room, fighter) is { } accountId
         && AccountStore.Instance.Status(accountId) is { HpMax: > 0 } status && status.Hp <= 0;
 
     private static void SetHp(RoomState room, Fighter fighter, Func<int, int, int> change)
     {
-        if (fighter.IsBoss)
+        if (fighter.LocalHp)
         {
             fighter.Hp = Math.Clamp(change(fighter.Hp, fighter.HpMax), Sheet.MinHp, fighter.HpMax);
         }
@@ -596,7 +725,7 @@ public sealed partial class TableHub
 
     private static int ResistanceOf(RoomState room, Fighter fighter, string type)
     {
-        var resist = fighter.IsBoss ? fighter.Resist
+        var resist = fighter.LocalHp ? fighter.Resist
             : TryAccount(room, fighter) is { } accountId ? AccountStore.Instance.ReadActive(accountId, sheet => sheet.Resist) : null;
         return type switch
         {
@@ -650,21 +779,23 @@ public sealed partial class TableHub
                 room.Players.TryGetValue(fighter.PlayerId, out player);
             }
             var status = player?.AccountId is { } accountId ? AccountStore.Instance.Status(accountId) : null;
-            var hp = fighter.IsBoss ? fighter.Hp : status?.Hp ?? 0;
+            var hp = fighter.LocalHp ? fighter.Hp : status?.Hp ?? 0;
             var down = IsDown(room, fighter);
-            var reflex = fighter.IsBoss ? fighter.ReflexBonus
+            var reflex = fighter.LocalHp ? fighter.ReflexBonus
                 : player?.AccountId is { } id ? AccountStore.Instance.ReadActive(id, sheet => sheet.ReflexTest()) : 0;
-            var medicine = !fighter.IsBoss && player?.AccountId is { } medicId ? AccountStore.Instance.ReadActive(medicId, sheet => sheet.MedicineTest()) : 0;
+            var shownName = fighter.LocalHp ? fighter.Name : player is null ? "?" : string.IsNullOrEmpty(player.CharacterName) ? player.Name : player.CharacterName;
+            combat.Names[fighter.Id] = shownName;
+            var medicine = !fighter.LocalHp && player?.AccountId is { } medicId ? AccountStore.Instance.ReadActive(medicId, sheet => sheet.MedicineTest()) : 0;
             return new FighterView(
                 fighter.Id,
                 fighter.PlayerId,
-                fighter.IsBoss ? fighter.Name : player is null ? "?" : string.IsNullOrEmpty(player.CharacterName) ? player.Name : player.CharacterName,
+                fighter.LocalHp ? fighter.Name : player is null ? "?" : string.IsNullOrEmpty(player.CharacterName) ? player.Name : player.CharacterName,
                 fighter.IsBoss,
                 fighter.Initiative,
                 hp,
-                fighter.IsBoss ? fighter.HpMax : status?.HpMax ?? 0,
+                fighter.LocalHp ? fighter.HpMax : status?.HpMax ?? 0,
                 down,
-                fighter.IsBoss && fighter.Hp <= 0,
+                fighter.LocalHp && fighter.Hp <= 0,
                 fighter.Chances,
                 fighter.LastChance,
                 fighter.Dead,
@@ -675,7 +806,12 @@ public sealed partial class TableHub
                 fighter.Statuses.Select(effect => new StatusView(effect.Id, effect.Stacks, effect.TurnsLeft)).ToArray(),
                 new Dictionary<string, int>(fighter.PowerUses),
                 new Dictionary<string, int>(fighter.PowerCooldowns),
-                forMaster && fighter.IsBoss ? BossDetails(fighter) : null);
+                forMaster && fighter.IsBoss ? BossDetails(fighter) : null,
+                fighter.TauntedById,
+                fighter.TauntTurnsLeft,
+                fighter.IsSummon ? new SummonView(fighter.OwnerId, fighter.SummonType, fighter.RoundsLeft, fighter.Ea, fighter.EaMax) : null,
+                fighter.Phase,
+                fighter.ChargingPowerId is { } charging ? fighter.Powers.FirstOrDefault(power => power.Id == charging)?.Name : null);
         }).ToArray();
         return new CombatView(
             combat.Phase,
@@ -694,11 +830,15 @@ public sealed partial class TableHub
             combat.StatusApplied,
             combat.AttackType,
             combat.Critical,
-            combat.PendingStatusId,
+            combat.PendingStatusIds.ToArray(),
             combat.AbilityName,
             combat.AbilityNotation,
             combat.CounterId,
-            combat.DefenseSkill);
+            combat.DefenseSkill,
+            combat.AreaTargets.Select(target => new AreaTargetView(target.Id, target.Fraction, target.Defense)).ToArray(),
+            combat.ChosenTargets.ToArray(),
+            combat.Log.ToArray(),
+            new Dictionary<string, string>(combat.Names));
     }
 
     private async Task MasterCombat(Action<RoomState, CombatState?> change)
@@ -766,6 +906,8 @@ public sealed partial class TableHub
 
     private sealed class CombatState
     {
+        public const int MaxLog = 80;
+
         public string Phase { get; set; } = "initiative";
         public bool Paused { get; set; }
         public TimeSpan? PausedRemaining { get; set; }
@@ -776,15 +918,32 @@ public sealed partial class TableHub
         public string? TargetId { get; set; }
         public int AttackTotal { get; set; }
         public DateTime StepEndsUtc { get; set; }
-        public CombatEvent? LastEvent { get; set; }
+        // Toda mudança do último evento entra no registro da rodada.
+        private CombatEvent? lastEvent;
+        public CombatEvent? LastEvent
+        {
+            get => lastEvent;
+            set
+            {
+                lastEvent = value;
+                if (value is not null)
+                {
+                    AddLog(value);
+                }
+            }
+        }
+        public List<LogEntry> Log { get; } = new();
+        // Nome de todo mundo que já passou pelo combate (o registro cita summons que já sumiram).
+        public Dictionary<string, string> Names { get; } = new(StringComparer.Ordinal);
         public List<StatusTick> LastTicks { get; } = new();
         // Quem acertou já aplicou o status desta ação.
         public bool StatusApplied { get; set; }
-        // Ataque em andamento: tipo, crítico (20 natural), status que entra junto com o dano,
+        // Ataque em andamento: tipo, crítico (20 natural), status que entram junto com o dano,
         // habilidade usada e quem contra-ataca (crítico na defesa).
         public string AttackType { get; set; } = "physical";
         public bool Critical { get; set; }
-        public string? PendingStatusId { get; set; }
+        public List<string> PendingStatusIds { get; set; } = new();
+        public int PendingTauntTurns { get; set; } = 1;
         public string? AbilityName { get; set; }
         public string? AbilityNotation { get; set; }
         public string? CounterId { get; set; }
@@ -792,10 +951,61 @@ public sealed partial class TableHub
         public string? DefenseSkill { get; set; }
         // Ataque com a arma do chefe: dano fixo, sem rolagem.
         public int? FixedDamage { get; set; }
+        // Ataque em área: cada alvo e quanto do dano leva (null = ainda não rolou a defesa).
+        public List<AreaTarget> AreaTargets { get; } = new();
+        // Alvos marcados para uma habilidade de área de vários alvos (antes de rolar).
+        public List<string> ChosenTargets { get; } = new();
         // Chefe automático: quando ele faz o próximo passo (dá tempo de todos acompanharem).
         public DateTime AutoNextUtc { get; set; }
         public HashSet<string> ChangedAccounts { get; } = new(StringComparer.Ordinal);
         public Fighter? Current => TurnIndex >= 0 && TurnIndex < Fighters.Count ? Fighters[TurnIndex] : null;
+        public bool IsArea => AreaTargets.Count > 0;
+
+        // O mesmo evento atualizado (ex.: dano e depois o status) troca a última linha.
+        private void AddLog(CombatEvent value)
+        {
+            if (Log.Count > 0 && Log[^1] is { } last && last.Round == Round && last.Event.Type == value.Type
+                && last.Event.ActorId == value.ActorId && last.Event.TargetId == value.TargetId
+                && last.Event.StatusId == value.StatusId && last.Event.Value == value.Value)
+            {
+                Log[^1] = new LogEntry(Round, value);
+                return;
+            }
+            Log.Add(new LogEntry(Round, value));
+            if (Log.Count > MaxLog)
+            {
+                Log.RemoveAt(0);
+            }
+        }
+
+        // Limpa o que era da ação que terminou.
+        public void ResetAction()
+        {
+            Step = "act";
+            TargetId = null;
+            AttackTotal = 0;
+            AttackType = "physical";
+            Critical = false;
+            PendingStatusIds = new List<string>();
+            PendingTauntTurns = 1;
+            AbilityName = null;
+            AbilityNotation = null;
+            CounterId = null;
+            FixedDamage = null;
+            DefenseSkill = null;
+            StatusApplied = false;
+            AreaTargets.Clear();
+            ChosenTargets.Clear();
+        }
+    }
+
+    private sealed class AreaTarget
+    {
+        public string Id { get; init; } = string.Empty;
+        // 1 = dano inteiro (e os status), 0,5 = passou na DT, 0,25 = 20 natural.
+        public double? Fraction { get; set; }
+        public int? Defense { get; set; }
+        public int Damage { get; set; }
     }
 
     private sealed class Fighter
@@ -804,6 +1014,22 @@ public sealed partial class TableHub
         public string? PlayerId { get; init; }
         public string Name { get; set; } = string.Empty;
         public bool IsBoss { get; init; }
+        // Summon: de quem é (lutador e, se for de jogador, o jogador), tipo, rodadas que
+        // faltam (Invocação), rodada em que nasceu (só ataca a partir da próxima), bônus de
+        // ataque e habilidades próprias.
+        public bool IsSummon { get; init; }
+        public string? OwnerId { get; init; }
+        public string? OwnerPlayerId { get; init; }
+        public string SummonType { get; init; } = "companion";
+        public int? RoundsLeft { get; set; }
+        public int SummonedRound { get; init; }
+        public int AttackBonus { get; set; }
+        public List<SummonAbility> SummonAbilities { get; set; } = new();
+        public bool LocalHp => IsBoss || IsSummon;
+        // Chefe: fase (1 ou 2), a segunda fase do modelo e a habilidade sendo carregada.
+        public int Phase { get; set; } = 1;
+        public BossPhase? Phase2 { get; set; }
+        public string? ChargingPowerId { get; set; }
         public int? Initiative { get; set; }
         // 20 natural na iniciativa vai primeiro; 1 natural vai por último.
         public int? InitiativeNatural { get; set; }
@@ -822,7 +1048,14 @@ public sealed partial class TableHub
         public int WeaponDamage { get; set; }
         public string WeaponDice { get; set; } = string.Empty;
         public HashSet<string> Immunities { get; set; } = new(StringComparer.Ordinal);
+        public List<string> WeaponStatusIds { get; set; } = new();
+        public int WeaponTauntTurns { get; set; } = 1;
         public string WeaponType { get; set; } = "physical";
+        // Provocado: precisa atacar quem provocou, por alguns turnos dele.
+        public string? TauntedById { get; set; }
+        public int TauntTurnsLeft { get; set; }
+        // Dano que cada um causou nele (modo "focar quem causou mais dano").
+        public Dictionary<string, int> DamageFrom { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, int> Skills { get; set; } = new(StringComparer.Ordinal);
         public List<Power> Powers { get; set; } = new();
         public Dictionary<string, int> PowerTotalUses { get; } = new(StringComparer.Ordinal);
@@ -858,13 +1091,28 @@ public sealed record CombatEvent(string Type, string? ActorId, string? TargetId,
     public bool Immune { get; init; }
     // Teste usado na defesa (null = Reflexos).
     public string? Skill { get; init; }
+    // Vários status de uma vez (os que pegaram e os que o alvo é imune).
+    public IReadOnlyList<string>? StatusIds { get; init; }
+    public IReadOnlyList<string>? ImmuneIds { get; init; }
+    // Área: quanto do dano o alvo levou (1, 0,5 ou 0,25).
+    public double? Fraction { get; init; }
 }
+
+// Uma linha do registro do combate.
+public sealed record LogEntry(int Round, CombatEvent Event);
+
+public sealed record AreaTargetView(string Id, double? Fraction, int? Defense);
 
 public sealed record FighterView(string Id, string? PlayerId, string Name, bool IsBoss, int? Initiative, int Hp, int HpMax,
     bool Down, bool Defeated, int Chances, bool LastChance, bool Dead, int? Dt, bool PotionUsed, int Reflex, int Medicine,
-    IReadOnlyList<StatusView> Statuses, IReadOnlyDictionary<string, int> PowerUses, IReadOnlyDictionary<string, int> PowerCooldowns, BossView? Boss);
+    IReadOnlyList<StatusView> Statuses, IReadOnlyDictionary<string, int> PowerUses, IReadOnlyDictionary<string, int> PowerCooldowns, BossView? Boss,
+    string? TauntedById, int TauntTurns, SummonView? Summon, int Phase, string? Charging);
+
+public sealed record SummonView(string? OwnerId, string Type, int? RoundsLeft, int Ea, int EaMax);
 
 // Deadline: quando acaba o tempo do passo atual (ms desde 1970).
 public sealed record CombatView(string Phase, bool Paused, int Round, string? CurrentId, string Step, string? TargetId, int AttackTotal,
     long Deadline, IReadOnlyList<FighterView> Fighters, CombatEvent? LastEvent, IReadOnlyList<StatusTick> Ticks, bool StatusApplied,
-    string AttackType, bool Critical, string? PendingStatusId, string? AbilityName, string? AbilityNotation, string? CounterId, string? DefenseSkill);
+    string AttackType, bool Critical, IReadOnlyList<string> PendingStatusIds, string? AbilityName, string? AbilityNotation, string? CounterId, string? DefenseSkill,
+    IReadOnlyList<AreaTargetView> AreaTargets, IReadOnlyList<string> ChosenTargets, IReadOnlyList<LogEntry> Log,
+    IReadOnlyDictionary<string, string> Names);

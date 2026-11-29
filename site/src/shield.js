@@ -5,6 +5,7 @@ import { t, errorText } from './i18n.js';
 import { api, currentAccount, onAccountChange } from './account.js';
 import { SKILLS } from './sheet.js';
 import { STATUS_ICONS } from './combat.js';
+import { newPower, powerCard, statusPicker } from './power-editor.js';
 import { AMBIENT_SCENES } from './ambient.js';
 
 function el(tag, props = {}, ...children) {
@@ -167,8 +168,16 @@ export function initShield({ manager }) {
       const edit = el('button', { class: 'text-button', type: 'button', text: t('notes.edit') });
       edit.addEventListener('click', () => {
         bossFormElement = null;
-        editing = { ...boss, skills: { ...(boss.skills || {}) }, powers: (boss.powers || []).map((power) => ({ ...power })) };
+        editing = structuredClone(boss);
         render();
+      });
+      const duplicate = el('button', { class: 'text-button', type: 'button', text: t('boss.duplicate') });
+      duplicate.addEventListener('click', () => {
+        const copy = structuredClone(boss);
+        copy.id = '';
+        copy.name = t('boss.copyName', { name: boss.name }).slice(0, 30);
+        copy.powers = (copy.powers || []).map((power) => ({ ...power, id: crypto.randomUUID().replaceAll('-', '') }));
+        saveBosses([...bosses, copy]);
       });
       const remove = el('button', { class: `text-button note-delete${armedBoss === boss.id ? ' is-armed' : ''}`, type: 'button', text: t(armedBoss === boss.id ? 'notes.confirmDelete' : 'notes.delete') });
       remove.addEventListener('click', () => {
@@ -191,12 +200,12 @@ export function initShield({ manager }) {
       ].filter(Boolean).join(' · ');
       list.append(el('li', { class: 'boss-card' },
         el('div', { class: 'boss-info' }, el('strong', { text: boss.name }), el('small', { text: stats }), combatInfo ? el('small', { text: combatInfo }) : null, boss.note ? el('p', { text: boss.note }) : null),
-        el('div', { class: 'boss-actions' }, put, edit, remove)));
+        el('div', { class: 'boss-actions' }, put, edit, duplicate, remove)));
     }
     const add = el('button', { class: 'room-button', type: 'button', text: t('shield.bossNew') });
     add.addEventListener('click', () => {
       bossFormElement = null;
-      editing = { name: '', hp: 100, ea: 0, actions: 1, reflexBonus: 0, resistPhysical: 0, resistMagic: 0, resistPierce: 0, weaponName: '', weaponDice: '', immunities: [], weaponType: 'physical', skills: {}, powers: [], note: '' };
+      editing = { name: '', hp: 100, ea: 0, actions: 1, reflexBonus: 0, resistPhysical: 0, resistMagic: 0, resistPierce: 0, weaponName: '', weaponDice: '', immunities: [], weaponStatusIds: [], weaponTauntTurns: 1, weaponType: 'physical', skills: {}, powers: [], note: '', phase2: null };
       render();
     });
     return section('shield.bossesTitle',
@@ -273,61 +282,56 @@ export function initShield({ manager }) {
     };
     drawSkills();
 
-    // Habilidades do chefe: como as dos jogadores, mais o máximo de usos no combate.
+    // Habilidades do chefe: como as dos jogadores, mais máximo de usos, carga e fase 2.
     const powersBox = el('div', { class: 'power-list' });
     const drawPowers = () => {
-      powersBox.replaceChildren(...editing.powers.map((power, index) => {
-        const set = (key, parse = (value) => value) => (event) => { power[key] = parse(event.target.value); };
-        const number = (key, min, max, labelKey) => {
-          const input = el('input', { type: 'number', min, max, value: String(power[key] ?? 0) });
-          input.addEventListener('input', set(key, (value) => Number.parseInt(value, 10) || 0));
-          return el('label', { class: 'power-field' }, el('span', { text: t(labelKey) }), input);
-        };
-        const kind = choose(['physical', 'magic', 'pierce', 'recovery'].map((id) => [id, t(`power.kind.${id}`)]), power.kind, t('power.kind'));
-        kind.addEventListener('change', () => { power.kind = kind.value; drawPowers(); });
-        const pname = el('input', { type: 'text', maxLength: 30, value: power.name || '', placeholder: t('power.name'), 'aria-label': t('power.name') });
-        pname.addEventListener('input', set('name'));
-        const notation = el('input', { type: 'text', maxLength: 60, value: power.notation || '', placeholder: '2d8+4', 'aria-label': t('power.notation') });
-        notation.addEventListener('input', set('notation', (value) => value.replace(/\s+/g, '')));
-        const remove = el('button', { class: 'text-button', type: 'button', text: '×', 'aria-label': t('sheet.removeItem') });
-        remove.addEventListener('click', () => { editing.powers.splice(index, 1); drawPowers(); });
-        const extra = [number('eaCost', 0, 9999, 'power.ea'), number('usesPerTurn', 0, 10, 'power.uses'),
-          number('cooldown', 0, 20, 'power.cooldown'), number('maxUses', 0, 99, 'boss.maxUses')];
-        if (power.kind === 'recovery') {
-          const stat = choose([['hp', t('kind.hp')], ['ea', t('kind.ea')]], power.recoverStat || 'hp', t('power.recover'));
-          stat.addEventListener('change', set('recoverStat'));
-          extra.unshift(el('label', { class: 'power-field' }, el('span', { text: t('power.recover') }), stat));
-        } else {
-          const skill = choose(SKILLS.map(([id]) => [id, t(`skill.${id}`)]), power.skill || 'luta', t('power.skill'));
-          skill.addEventListener('change', set('skill'));
-          const status = choose([['', t('power.noStatus')], ...Object.keys(STATUS_ICONS).map((id) => [id, `${STATUS_ICONS[id]} ${t(`status.${id}`)}`])],
-            power.statusId || '', t('power.status'));
-          status.addEventListener('change', set('statusId', (value) => value || null));
-          extra.unshift(el('label', { class: 'power-field' }, el('span', { text: t('power.skill') }), skill));
-          extra.push(el('label', { class: 'power-field' }, el('span', { text: t('power.status') }), status));
-          // Teste que o jogador rola contra (sem a perícia, ele rola d20 sem bônus).
-          if (power.kind !== 'magic') {
-            const defense = choose([['', t('power.defenseDefault')], ...SKILLS.map(([id]) => [id, t(`skill.${id}`)])], power.defenseSkill || '', t('power.defense'));
-            defense.addEventListener('change', set('defenseSkill', (value) => value || null));
-            extra.push(el('label', { class: 'power-field' }, el('span', { text: t('power.defense') }), defense));
-          }
-        }
-        const description = el('textarea', { class: 'power-description', maxLength: 300, rows: 2, value: power.description || '', placeholder: t('power.description'), 'aria-label': t('power.description') });
-        description.addEventListener('input', set('description'));
-        return el('div', { class: 'power-card', 'data-kind': power.kind },
-          el('div', { class: 'power-row' }, pname, kind, notation, remove),
-          el('div', { class: 'power-row power-details' }, ...extra), description);
-      }));
+      powersBox.replaceChildren(...editing.powers.map((power, index) => powerCard(power, {
+        boss: true,
+        onRemove: () => { editing.powers.splice(index, 1); drawPowers(); },
+        redraw: drawPowers,
+      })));
     };
     drawPowers();
     const addPower = el('button', { class: 'room-button', type: 'button', text: t('power.add') });
     addPower.addEventListener('click', () => {
       if (editing.powers.length < 12) {
-        editing.powers.push({ id: crypto.randomUUID().replaceAll('-', ''), name: '', kind: 'physical', notation: '', skill: 'luta',
-          eaCost: 0, usesPerTurn: 0, cooldown: 0, maxUses: 0, statusId: null, recoverStat: 'hp', area: 'single' });
+        editing.powers.push(newPower(true));
         drawPowers();
       }
     });
+
+    // Status que a arma aplica ao acertar (quantos quiser).
+    editing.weaponStatusIds ||= [];
+    const weaponStatuses = statusPicker(editing.weaponStatusIds, (ids) => { editing.weaponStatusIds = ids; },
+      { value: editing.weaponTauntTurns || 1, onChange: (value) => { editing.weaponTauntTurns = value; } });
+
+    // Segunda fase (opcional).
+    const phaseBox = el('div', { class: 'boss-phase' });
+    const drawPhase = () => {
+      const on = Boolean(editing.phase2?.enabled);
+      const toggle = el('input', { type: 'checkbox', checked: on });
+      toggle.addEventListener('change', () => {
+        editing.phase2 = toggle.checked ? { enabled: true, hpPercent: 50, attackBonus: 2, damageBonus: 2, targeting: '' } : null;
+        drawPhase();
+      });
+      const rows = [el('label', { class: 'check-row' }, toggle, el('span', {}, el('strong', { text: t('boss.phase2') }), el('small', { text: t('boss.phase2Hint') })))];
+      if (on) {
+        const phase = editing.phase2;
+        const number = (key, labelKey, min, max) => {
+          const input = el('input', { type: 'number', min, max, value: String(phase[key] ?? 0) });
+          input.addEventListener('input', () => { phase[key] = Number.parseInt(input.value, 10) || 0; });
+          return el('label', { class: 'sheet-field' }, el('span', { text: t(labelKey) }), input);
+        };
+        const targeting = choose([['', t('boss.phaseKeepTargeting')], ['random', t('boss.targetRandom')], ['avoidWeak', t('boss.targetAvoidWeak')], ['mostDamage', t('boss.targetMostDamage')]],
+          phase.targeting || '', t('boss.targeting'));
+        targeting.addEventListener('change', () => { phase.targeting = targeting.value; });
+        rows.push(el('div', { class: 'boss-form-grid' },
+          number('hpPercent', 'boss.phaseHp', 1, 99), number('attackBonus', 'boss.phaseAttack', -99, 99), number('damageBonus', 'boss.phaseDamage', -999, 999),
+          el('label', { class: 'sheet-field' }, el('span', { text: t('boss.targeting') }), targeting)));
+      }
+      phaseBox.replaceChildren(...rows);
+    };
+    drawPhase();
 
     const save = el('button', { class: 'room-button room-button-primary', type: 'submit', text: t('room.save') });
     const cancel = el('button', { class: 'room-button', type: 'button', text: t('shortcut.cancel') });
@@ -337,9 +341,11 @@ export function initShield({ manager }) {
       el('span', { class: 'field-label', text: t('boss.weapon') }),
       el('div', { class: 'boss-form-grid' }, weaponName.label, weaponDamage.label,
         el('label', { class: 'sheet-field' }, el('span', { text: t('boss.weaponType') }), weaponType)),
+      weaponStatuses,
       el('span', { class: 'field-label', text: t('boss.immunities') }), el('p', { class: 'field-hint', text: t('boss.immunitiesHint') }), immunities,
       el('span', { class: 'field-label', text: t('boss.skills') }), skillsBox,
       el('span', { class: 'field-label', text: t('power.title') }), powersBox, addPower,
+      el('span', { class: 'field-label', text: t('boss.phase2Title') }), phaseBox,
       note,
       el('div', { class: 'note-form-actions' }, cancel, save));
     // Cada valor vai para "editing" na hora em que é digitado: nada se perde se a aba
@@ -383,6 +389,9 @@ export function initShield({ manager }) {
         weaponName: editing.weaponName.trim(),
         weaponDice: (editing.weaponDice || '').slice(0, 40),
         immunities: [...(editing.immunities || [])],
+        weaponStatusIds: [...(editing.weaponStatusIds || [])],
+        weaponTauntTurns: editing.weaponTauntTurns || 1,
+        phase2: editing.phase2?.enabled ? { ...editing.phase2 } : null,
         weaponType: editing.weaponType,
         skills: { ...editing.skills },
         powers: editing.powers.filter((power) => (power.name || '').trim() && (power.notation || '').trim()),

@@ -1,0 +1,223 @@
+// Editor de uma habilidade (o mesmo na ficha do jogador e nos chefes do Escudo):
+// ataques (com status, alvo único ou área, teste de defesa), curas e invocações
+// (summons). Chefes têm também máximo de usos, carga e "só na fase 2".
+import { t } from './i18n.js';
+import { STATUS_ICONS } from './combat.js';
+import { SKILLS, sheetLabel } from './sheet.js';
+
+function el(tag, props = {}, ...children) {
+  const element = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === 'class') {
+      element.className = value;
+    } else if (key === 'text') {
+      element.textContent = value;
+    } else if (key.startsWith('data-') || key.startsWith('aria-')) {
+      element.setAttribute(key, value);
+    } else {
+      element[key] = value;
+    }
+  }
+  element.append(...children.filter((child) => child !== null && child !== undefined && child !== false));
+  return element;
+}
+
+export const POWER_KINDS = ['physical', 'magic', 'pierce', 'recovery', 'summon'];
+const isAttack = (kind) => kind === 'physical' || kind === 'magic' || kind === 'pierce';
+
+// Status de uma habilidade (fichas antigas tinham só um, em statusId).
+export function powerStatuses(power) {
+  return Array.isArray(power?.statusIds) ? power.statusIds : power?.statusId ? [power.statusId] : [];
+}
+
+export function newPower(boss = false) {
+  return {
+    id: crypto.randomUUID().replaceAll('-', ''), name: '', kind: 'physical', notation: '', skill: 'luta',
+    eaCost: 0, usesPerTurn: 0, cooldown: 0, maxUses: boss ? 0 : undefined, statusIds: [], tauntTurns: 1,
+    recoverStat: 'hp', area: 'single', description: '', charge: false, phase2Only: false, summon: null,
+  };
+}
+
+function newSummon() {
+  return { name: '', type: 'companion', count: 1, hp: 10, rounds: 3, damageType: 'physical', statusIds: [], tauntTurns: 1, abilities: [] };
+}
+
+// Caixinhas de status (sem limite). Com Provocar marcado, aparece a duração em turnos.
+// taunt: { value, onChange } (opcional).
+export function statusPicker(selected, onChange, taunt = null) {
+  const chosen = new Set(selected || []);
+  const wrap = el('div', { class: 'status-picker' }, el('span', { class: 'field-label', text: t('power.statuses') }));
+  const boxes = el('div', { class: 'boss-immunities' });
+  let tauntField = null;
+  if (taunt) {
+    const input = el('input', { type: 'number', min: 1, max: 10, value: String(taunt.value || 1), inputMode: 'numeric' });
+    input.addEventListener('change', () => taunt.onChange(Math.min(10, Math.max(1, Number.parseInt(input.value, 10) || 1))));
+    tauntField = el('label', { class: 'power-field status-taunt' }, el('span', { text: t('power.tauntTurns') }), input);
+    tauntField.hidden = !chosen.has('provocar');
+  }
+  for (const id of Object.keys(STATUS_ICONS)) {
+    const box = el('input', { type: 'checkbox', checked: chosen.has(id) });
+    box.addEventListener('change', () => {
+      if (box.checked) {
+        chosen.add(id);
+      } else {
+        chosen.delete(id);
+      }
+      if (tauntField) {
+        tauntField.hidden = !chosen.has('provocar');
+      }
+      onChange([...chosen]);
+    });
+    boxes.append(el('label', { class: 'boss-immunity' }, box, el('span', { text: `${STATUS_ICONS[id]} ${t(`status.${id}`)}` })));
+  }
+  wrap.append(boxes, tauntField);
+  return wrap;
+}
+
+// Cartão de uma habilidade. options: { sheet, boss, onChange, onRemove, redraw }.
+export function powerCard(power, { sheet = null, boss = false, onChange = () => {}, onRemove = () => {}, redraw = () => {} } = {}) {
+  power.statusIds = powerStatuses(power);
+  delete power.statusId;
+  const skillText = (id) => (sheet ? sheetLabel(sheet, `skill.${id}`) : t(`skill.${id}`));
+  const select = (options, value, label, change) => {
+    const element = el('select', { 'aria-label': label },
+      ...options.map(([id, text]) => el('option', { value: id, text, selected: id === value })));
+    element.addEventListener('change', () => change(element.value));
+    return element;
+  };
+  const field = (labelKey, input) => el('label', { class: 'power-field' }, el('span', { text: t(labelKey) }), input);
+  const number = (value, min, max, change) => {
+    const input = el('input', { type: 'number', min, max, value: String(value ?? 0), inputMode: 'numeric' });
+    input.addEventListener('input', () => {
+      const parsed = Number.parseInt(input.value, 10);
+      change(Math.min(max, Math.max(min, Number.isFinite(parsed) ? parsed : 0)));
+      onChange();
+    });
+    return input;
+  };
+  const text = (value, max, placeholder, change, extra = {}) => {
+    const input = el('input', { type: 'text', maxLength: max, value: value || '', placeholder, 'aria-label': placeholder, autocomplete: 'off', ...extra });
+    input.addEventListener('input', () => { change(input.value); onChange(); });
+    return input;
+  };
+  const check = (checked, labelKey, change) => {
+    const box = el('input', { type: 'checkbox', checked: Boolean(checked) });
+    box.addEventListener('change', () => { change(box.checked); onChange(); });
+    return el('label', { class: 'power-check' }, box, el('span', { text: t(labelKey) }));
+  };
+
+  const remove = el('button', { class: 'text-button', type: 'button', text: '×', 'aria-label': t('sheet.removeItem') });
+  remove.addEventListener('click', onRemove);
+  const kind = select(POWER_KINDS.map((id) => [id, t(`power.kind.${id}`)]), power.kind, t('power.kind'), (value) => {
+    power.kind = value;
+    if (isAttack(value)) {
+      power.skill = { magic: 'magia', pierce: 'pontaria' }[value] || 'luta';
+    } else {
+      power.area = 'single';
+    }
+    if (value === 'summon') {
+      power.summon ||= newSummon();
+    }
+    onChange();
+    redraw();
+  });
+  const notationPlaceholder = power.kind === 'recovery' ? '2d8+2' : power.kind === 'summon' ? t('power.summonDice') : '2d6+3';
+  const top = el('div', { class: 'power-row' },
+    text(power.name, 30, t('power.name'), (value) => { power.name = value; }),
+    kind,
+    text(power.notation, 60, notationPlaceholder, (value) => { power.notation = value.replace(/\s+/g, ''); }, { spellcheck: false }),
+    remove);
+
+  const details = [];
+  if (power.kind === 'recovery') {
+    details.push(field('power.recover', select([['hp', sheet ? sheetLabel(sheet, 'stat.hp') : t('kind.hp')], ['ea', sheet ? sheetLabel(sheet, 'stat.ea') : t('kind.ea')]],
+      power.recoverStat || 'hp', t('power.recover'), (value) => { power.recoverStat = value; onChange(); })));
+    if (!boss) {
+      details.push(field('power.area', select([['single', t('power.area.single')], ['area', t('power.area.area')]],
+        power.area || 'single', t('power.area'), (value) => { power.area = value; onChange(); })));
+    }
+  }
+  if (isAttack(power.kind)) {
+    details.push(field('power.skill', select(SKILLS.map(([id]) => [id, skillText(id)]), power.skill || 'luta', t('power.skill'), (value) => { power.skill = value; onChange(); })));
+    details.push(field('power.area', select([['single', t('power.target.single')], ['multi', t('power.target.multi')], ['area', t('power.target.all')]],
+      power.area || 'single', t('power.area'), (value) => { power.area = value; onChange(); redraw(); })));
+    // Teste que o alvo rola contra: ataques físicos e de perfuração, e qualquer área.
+    if (power.kind !== 'magic' || power.area !== 'single') {
+      details.push(field('power.defense', select([['', t('power.defenseDefault')], ...SKILLS.map(([id]) => [id, skillText(id)])],
+        power.defenseSkill || '', t('power.defense'), (value) => { power.defenseSkill = value || null; onChange(); })));
+    }
+  }
+  details.push(field('power.ea', number(power.eaCost, 0, 9999, (value) => { power.eaCost = value; })));
+  details.push(field('power.uses', number(power.usesPerTurn, 0, 10, (value) => { power.usesPerTurn = value; })));
+  details.push(field('power.cooldown', number(power.cooldown, 0, 20, (value) => { power.cooldown = value; })));
+  if (boss) {
+    details.push(field('boss.maxUses', number(power.maxUses, 0, 99, (value) => { power.maxUses = value; })));
+  }
+  const flags = [];
+  if (boss && isAttack(power.kind)) {
+    flags.push(check(power.charge, 'power.charge', (value) => { power.charge = value; }));
+  }
+  if (boss) {
+    flags.push(check(power.phase2Only, 'power.phase2Only', (value) => { power.phase2Only = value; }));
+  }
+
+  const statuses = isAttack(power.kind)
+    ? statusPicker(power.statusIds, (ids) => { power.statusIds = ids; onChange(); }, { value: power.tauntTurns, onChange: (value) => { power.tauntTurns = value; onChange(); } })
+    : null;
+  const summon = power.kind === 'summon' ? summonEditor(power, { onChange, redraw, select, field, number, text }) : null;
+
+  const description = el('textarea', { class: 'power-description', maxLength: 300, rows: 2, value: power.description || '', placeholder: t('power.description'), 'aria-label': t('power.description') });
+  description.addEventListener('input', () => { power.description = description.value; onChange(); });
+  return el('div', { class: 'power-card', 'data-kind': power.kind },
+    top,
+    el('div', { class: 'power-row power-details' }, ...details),
+    flags.length ? el('div', { class: 'power-row power-flags' }, ...flags) : null,
+    statuses, summon, description);
+}
+
+// Invocação: como é o summon (nome, quantos, vida, tipo, ataque básico e habilidades).
+function summonEditor(power, { onChange, redraw, select, field, number, text }) {
+  const summon = (power.summon ||= newSummon());
+  summon.abilities ||= [];
+  summon.statusIds ||= [];
+  const box = el('div', { class: 'summon-editor' }, el('span', { class: 'field-label', text: t('summon.title') }),
+    el('p', { class: 'field-hint', text: t('summon.hint') }));
+  const rows = [
+    field('summon.name', text(summon.name, 24, t('summon.name'), (value) => { summon.name = value; })),
+    field('summon.type', select([['companion', t('summon.companion')], ['invocation', t('summon.invocation')]], summon.type, t('summon.type'),
+      (value) => { summon.type = value; onChange(); redraw(); })),
+    field('summon.count', number(summon.count, 1, 6, (value) => { summon.count = value; })),
+    field('summon.hp', number(summon.hp, 1, 9999, (value) => { summon.hp = value; })),
+    summon.type === 'invocation' ? field('summon.rounds', number(summon.rounds, 1, 20, (value) => { summon.rounds = value; })) : null,
+    field('summon.damageType', select(['physical', 'pierce', 'magic'].map((id) => [id, t(`kind.${id}`)]), summon.damageType || 'physical', t('summon.damageType'),
+      (value) => { summon.damageType = value; onChange(); })),
+  ];
+  box.append(el('div', { class: 'power-row power-details' }, ...rows));
+  box.append(statusPicker(summon.statusIds, (ids) => { summon.statusIds = ids; onChange(); },
+    { value: summon.tauntTurns, onChange: (value) => { summon.tauntTurns = value; onChange(); } }));
+  // Habilidades do summon (gastam a EA dele: metade da EA máxima do dono).
+  const list = el('div', { class: 'summon-abilities' });
+  summon.abilities.forEach((ability, index) => {
+    ability.statusIds ||= [];
+    const drop = el('button', { class: 'text-button', type: 'button', text: '×', 'aria-label': t('sheet.removeItem') });
+    drop.addEventListener('click', () => { summon.abilities.splice(index, 1); onChange(); redraw(); });
+    list.append(el('div', { class: 'summon-ability' },
+      el('div', { class: 'power-row' },
+        text(ability.name, 30, t('power.name'), (value) => { ability.name = value; }),
+        select(['magic', 'physical', 'pierce'].map((id) => [id, t(`kind.${id}`)]), ability.kind || 'magic', t('power.kind'), (value) => { ability.kind = value; onChange(); }),
+        text(ability.notation, 60, '2d6', (value) => { ability.notation = value.replace(/\s+/g, ''); }, { spellcheck: false }),
+        field('power.ea', number(ability.eaCost, 0, 9999, (value) => { ability.eaCost = value; })),
+        drop),
+      statusPicker(ability.statusIds, (ids) => { ability.statusIds = ids; onChange(); })));
+  });
+  const add = el('button', { class: 'text-button', type: 'button', text: t('summon.addAbility') });
+  add.addEventListener('click', () => {
+    if (summon.abilities.length < 6) {
+      summon.abilities.push({ name: '', notation: '', kind: 'magic', eaCost: 0, statusIds: [] });
+      onChange();
+      redraw();
+    }
+  });
+  box.append(el('span', { class: 'field-label', text: t('summon.abilities') }), list, add);
+  return box;
+}

@@ -109,6 +109,16 @@ public sealed partial class TableHub
         {
             return (null, null, power.Name, null);
         }
+        if (power.IsSummon)
+        {
+            // Invocação: em combate cria os summons e gasta a vez; fora dele, só a rolagem.
+            if (fighter is not null)
+            {
+                SpawnSummons(room, combat!, fighter, power);
+                EndAction(combat!, room);
+            }
+            return (null, null, power.Name, null);
+        }
 
         // Cura: você, um aliado ou todos os jogadores (área). Nunca um chefe.
         var amount = (int)Math.Max(0, Math.Min(Sheet.MaxStatus, Math.Floor(roll.Total)));
