@@ -1449,3 +1449,13 @@ html.reduce-motion .seat-weather { display: none; }
 .home-tile-icon .icon { width: 24px; height: 24px; stroke-width: 1.6; }
 .home-tile.is-main .home-tile-icon { width: 52px; height: 52px; }
 .home-tile.is-main .home-tile-icon .icon { width: 28px; height: 28px; }
+/* Escudo: status da arma em grade e linha da arma com espaço para o tipo do dano. */
+.boss-form .status-picker { display: grid; gap: 6px; }
+.boss-weapon-grid { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(130px, 1fr); }
+/* Gerenciar combate na coluna ao lado do rolador: formulário e status empilhados. */
+.roller > .combat-bar .combat-boss-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.roller > .combat-bar .combat-boss-form label:first-child, .roller > .combat-bar .combat-boss-form button { grid-column: 1 / -1; }
+.roller > .combat-bar .combat-boss-form label { font-size: 8px; }
+.roller > .combat-bar .combat-status-row > select { flex: 1 1 100px; }
+.roller > .combat-bar .boss-control { flex-wrap: wrap; }
+.roller > .combat-bar .combat-order li { flex-wrap: wrap; }

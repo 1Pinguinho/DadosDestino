@@ -78,6 +78,7 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
   let room = null;
   let feedback = '';
   let lastAlertKey = '';
+  let masterOpen = false;
 
   const fighter = (id) => view?.fighters.find((candidate) => candidate.id === id) || null;
   const nameOf = (id) => fighter(id)?.name || view?.names?.[id] || '';
@@ -630,7 +631,9 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
   function masterTools() {
     const details = document.createElement('details');
     details.className = 'combat-master';
-    details.open = bar.querySelector('.combat-master')?.open || false;
+    // Continua aberto (ou fechado) quando a faixa redesenha.
+    details.open = masterOpen;
+    details.addEventListener('toggle', () => { masterOpen = details.open; });
     const summary = document.createElement('summary');
     summary.textContent = t('combat.manage');
     details.append(summary);

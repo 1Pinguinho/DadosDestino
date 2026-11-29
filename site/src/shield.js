@@ -296,7 +296,7 @@ export function initShield({ manager }) {
     };
     const choose = (options, value, label) => el('select', { 'aria-label': label },
       ...options.map(([id, text]) => el('option', { value: id, text, selected: id === value })));
-    const name = field('combat.bossName', 'text', editing.name, { maxLength: 30 });
+    const name = field('sheet.name', 'text', editing.name, { maxLength: 30 });
     const hp = field('combat.bossHp', 'number', editing.hp, { min: 1, max: 9999 });
     const ea = field('boss.ea', 'number', editing.ea ?? 0, { min: 0, max: 9999 });
     const actions = field('boss.actions', 'number', editing.actions ?? 1, { min: 1, max: 5 });
@@ -433,7 +433,7 @@ export function initShield({ manager }) {
       el('div', { class: 'boss-form-grid' }, name.label, el('label', { class: 'sheet-field' }, el('span', { text: t('shield.kind') }), category),
         hp.label, ea.label, actions.label, reflex.label, physical.label, magic.label, pierce.label),
       el('span', { class: 'field-label', text: t('boss.weapon') }),
-      el('div', { class: 'boss-form-grid' }, weaponName.label, weaponDamage.label,
+      el('div', { class: 'boss-form-grid boss-weapon-grid' }, weaponName.label, weaponDamage.label,
         el('label', { class: 'sheet-field' }, el('span', { text: t('boss.weaponType') }), weaponType)),
       weaponStatuses,
       el('span', { class: 'field-label', text: t('boss.immunities') }), el('p', { class: 'field-hint', text: t('boss.immunitiesHint') }), immunities,
@@ -696,7 +696,7 @@ export function initShield({ manager }) {
       blindSection(),
       ambientSection(),
       bossSection(),
-      presetSection(),
+      presetSection() || '',
       notesSection());
   }
 
