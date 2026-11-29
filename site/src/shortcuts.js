@@ -17,6 +17,7 @@ const nameInput = document.querySelector('#shortcut-name');
 const notationInput = document.querySelector('#shortcut-notation');
 const feedback = document.querySelector('#roll-feedback');
 let editing = false;
+let editIndex = null; // atalho sendo editado (null = criando um novo)
 
 function shortcuts() {
   return getSettings().shortcuts ?? DEFAULT_SHORTCUTS;
@@ -48,12 +49,32 @@ function render(hooks) {
     notation.textContent = shortcut.notation;
     button.append(label, notation);
     if (editing) {
-      button.classList.add('is-removable');
-      button.setAttribute('aria-label', t('shortcut.remove', { name: labelOf(shortcut) }));
+      // Editando: clicar no atalho abre o formulário com ele; o "×" apaga.
+      button.classList.add('is-editable');
+      button.setAttribute('aria-label', t('shortcut.editOne', { name: labelOf(shortcut) }));
       button.addEventListener('click', () => {
+        editIndex = index;
+        form.hidden = false;
+        nameInput.value = labelOf(shortcut);
+        notationInput.value = shortcut.notation;
+        render(hooks);
+        nameInput.focus();
+      });
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'quick-chip-remove';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', t('shortcut.remove', { name: labelOf(shortcut) }));
+      remove.addEventListener('click', () => {
         save(items.filter((_, position) => position !== index));
+        editIndex = null;
         render(hooks);
       });
+      const wrap = document.createElement('span');
+      wrap.className = 'quick-chip-edit';
+      wrap.append(button, remove);
+      list.append(wrap);
+      return;
     } else {
       button.addEventListener('click', () => hooks.onRoll(shortcut.notation));
     }
@@ -73,6 +94,7 @@ function render(hooks) {
       feedback.textContent = t('shortcut.full');
       return;
     }
+    editIndex = null;
     form.hidden = false;
     add.hidden = true;
     nameInput.value = '';
@@ -85,6 +107,7 @@ function render(hooks) {
 export function initShortcuts(hooks) {
   const closeForm = () => {
     form.hidden = true;
+    editIndex = null;
     render(hooks);
   };
   const submit = () => {
@@ -96,7 +119,11 @@ export function initShortcuts(hooks) {
       return;
     }
     feedback.textContent = '';
-    save([...shortcuts(), { name, notation }].slice(0, MAX_SHORTCUTS));
+    const current = shortcuts();
+    const next = editIndex === null
+      ? [...current, { name, notation }]
+      : current.map((item, position) => (position === editIndex ? { name, notation } : item));
+    save(next.slice(0, MAX_SHORTCUTS));
     closeForm();
   };
 

@@ -112,7 +112,10 @@ public sealed partial class TableHub
             throw new HubException("INVALID_REQUEST");
         }
         combat.Fighters = combat.Fighters
-            .OrderByDescending(fighter => fighter.Initiative ?? int.MinValue)
+            // 20 natural primeiro (entre eles, a maior iniciativa), depois os demais, e quem
+            // tirou 1 por último (o último é quem tem a menor iniciativa).
+            .OrderBy(fighter => fighter.InitiativeNatural == 20 ? 0 : fighter.InitiativeNatural == 1 ? 2 : 1)
+            .ThenByDescending(fighter => fighter.Initiative ?? int.MinValue)
             .ThenBy(fighter => fighter.IsBoss)
             .ToList();
         combat.Phase = "turns";
@@ -214,6 +217,12 @@ public sealed partial class TableHub
 
     public Task PassTurn() => TurnAction((room, combat, current, actor) =>
     {
+        // Na hora da defesa, o mestre passando a vez é passar a defesa do alvo (o dano entra).
+        if (combat.Step == "reflex" && actor.IsMaster && combat.TargetId is not null)
+        {
+            ForfeitDefense(room, combat, "hitSkipped");
+            return;
+        }
         combat.LastEvent = new CombatEvent("passed", current.Id, null, null);
         Advance(combat, room);
     }, allowMaster: true);
@@ -252,6 +261,7 @@ public sealed partial class TableHub
                     throw new HubException("NOT_YOUR_TURN");
                 }
                 fighter.Initiative = total;
+                fighter.InitiativeNatural = NaturalD20(roll);
                 combat.LastEvent = new CombatEvent("initiative", fighter.Id, null, total);
                 return true;
             }
@@ -434,6 +444,7 @@ public sealed partial class TableHub
         combat.AbilityNotation = null;
         combat.CounterId = null;
         combat.FixedDamage = null;
+        combat.DefenseSkill = null;
         combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
         if (combat.Fighters.Count == 0)
         {
@@ -505,17 +516,7 @@ public sealed partial class TableHub
                 if (combat.Step == "reflex" && current is not null && combat.TargetId is not null)
                 {
                     // O alvo não reagiu a tempo: o ataque entra.
-                    current.Stats.Hits++;
-                    combat.LastEvent = new CombatEvent("hitTimeout", current.Id, combat.TargetId, null);
-                    if (combat.FixedDamage is { } fixedDamage)
-                    {
-                        ApplyAttackDamage(room, combat, FindFighter(combat, combat.TargetId), fixedDamage);
-                    }
-                    else
-                    {
-                        combat.Step = "damage";
-                        combat.StepEndsUtc = now + TurnTime;
-                    }
+                    ForfeitDefense(room, combat, "hitTimeout");
                 }
                 else if (combat.Step == "counter")
                 {
@@ -613,6 +614,18 @@ public sealed partial class TableHub
 
     private static async Task SendCombat(IHubClients clients, string code, (CombatView? Public, CombatView? Master, string? MasterConnection) views)
     {
+        // Rolagens que o servidor fez pelo chefe automático: vão antes, para os dados
+        // aparecerem na mesa do chefe junto com o que aconteceu.
+        SharedRoll[] pending;
+        lock (RoomsLock)
+        {
+            pending = Rooms.TryGetValue(code, out var room) ? room.PendingRolls.ToArray() : Array.Empty<SharedRoll>();
+            room?.PendingRolls.Clear();
+        }
+        foreach (var roll in pending)
+        {
+            await clients.Group(code).SendAsync("ReceiveRoll", roll);
+        }
         if (views.MasterConnection is { } master)
         {
             await clients.Client(master).SendAsync("CombatUpdated", views.Master);
@@ -684,7 +697,8 @@ public sealed partial class TableHub
             combat.PendingStatusId,
             combat.AbilityName,
             combat.AbilityNotation,
-            combat.CounterId);
+            combat.CounterId,
+            combat.DefenseSkill);
     }
 
     private async Task MasterCombat(Action<RoomState, CombatState?> change)
@@ -774,6 +788,8 @@ public sealed partial class TableHub
         public string? AbilityName { get; set; }
         public string? AbilityNotation { get; set; }
         public string? CounterId { get; set; }
+        // Teste que o alvo rola contra (null = Reflexos), vindo da habilidade usada.
+        public string? DefenseSkill { get; set; }
         // Ataque com a arma do chefe: dano fixo, sem rolagem.
         public int? FixedDamage { get; set; }
         // Chefe automático: quando ele faz o próximo passo (dá tempo de todos acompanharem).
@@ -789,6 +805,8 @@ public sealed partial class TableHub
         public string Name { get; set; } = string.Empty;
         public bool IsBoss { get; init; }
         public int? Initiative { get; set; }
+        // 20 natural na iniciativa vai primeiro; 1 natural vai por último.
+        public int? InitiativeNatural { get; set; }
         public int Hp { get; set; }
         public int HpMax { get; set; }
         public int ReflexBonus { get; set; }
@@ -802,6 +820,8 @@ public sealed partial class TableHub
         public int ActionsLeft { get; set; } = 1;
         public string WeaponName { get; set; } = string.Empty;
         public int WeaponDamage { get; set; }
+        public string WeaponDice { get; set; } = string.Empty;
+        public HashSet<string> Immunities { get; set; } = new(StringComparer.Ordinal);
         public string WeaponType { get; set; } = "physical";
         public Dictionary<string, int> Skills { get; set; } = new(StringComparer.Ordinal);
         public List<Power> Powers { get; set; } = new();
@@ -834,6 +854,10 @@ public sealed record CombatEvent(string Type, string? ActorId, string? TargetId,
     public string? StatusId { get; init; }
     public bool Critical { get; init; }
     public string? AbilityName { get; init; }
+    // O status escolhido não pegou (alvo imune).
+    public bool Immune { get; init; }
+    // Teste usado na defesa (null = Reflexos).
+    public string? Skill { get; init; }
 }
 
 public sealed record FighterView(string Id, string? PlayerId, string Name, bool IsBoss, int? Initiative, int Hp, int HpMax,
@@ -843,4 +867,4 @@ public sealed record FighterView(string Id, string? PlayerId, string Name, bool 
 // Deadline: quando acaba o tempo do passo atual (ms desde 1970).
 public sealed record CombatView(string Phase, bool Paused, int Round, string? CurrentId, string Step, string? TargetId, int AttackTotal,
     long Deadline, IReadOnlyList<FighterView> Fighters, CombatEvent? LastEvent, IReadOnlyList<StatusTick> Ticks, bool StatusApplied,
-    string AttackType, bool Critical, string? PendingStatusId, string? AbilityName, string? AbilityNotation, string? CounterId);
+    string AttackType, bool Critical, string? PendingStatusId, string? AbilityName, string? AbilityNotation, string? CounterId, string? DefenseSkill);

@@ -262,14 +262,90 @@ function removeSeat(playerId) {
   }
 }
 
+// Mesa onde a rolagem aparece: a do chefe (rolagens do mestre ou do automático por ele)
+// ou a do jogador alvo.
+function seatKey(roll) {
+  return roll?.seatFighterId ? `boss:${roll.seatFighterId}` : roll?.targetPlayerId;
+}
+
+// ---------- mesas dos chefes ----------
+// Cada chefe no combate tem a própria mesa, numa seção acima dos jogadores, com a
+// aparência da mesa do mestre e o nome do chefe. As rolagens dele caem ali.
+const bossSection = document.querySelector('#boss-section');
+const bossSeats = document.querySelector('#boss-seats');
+let bossFighters = [];
+
+function renderBossSeats() {
+  const master = (partyState.players || []).find((player) => player.isMaster);
+  const latest = new Map(partyState.rolls.filter((roll) => roll.seatFighterId).map((roll) => [seatKey(roll), roll]));
+  const keys = new Set(bossFighters.map((fighter) => `boss:${fighter.id}`));
+  for (const key of [...seats.keys()]) {
+    if (key.startsWith('boss:') && !keys.has(key)) {
+      removeSeat(key);
+    }
+  }
+  bossSection.hidden = bossFighters.length === 0;
+  bossFighters.forEach((fighter, index) => {
+    const key = `boss:${fighter.id}`;
+    const entry = seats.get(key) || createSeat(key);
+    if (bossSeats.children[index] !== entry.seat) {
+      bossSeats.insertBefore(entry.seat, bossSeats.children[index] || null);
+    }
+    entry.seat.classList.add('boss-seat');
+    entry.seat.classList.toggle('is-defeated', Boolean(fighter.defeated));
+    entry.seat.dataset.color = master?.color || '';
+    applySeatLook(entry.seat, master?.look);
+    if (entry.avatarKey !== 'boss') {
+      entry.avatarKey = 'boss';
+      entry.avatar.textContent = '☠';
+    }
+    entry.name.textContent = fighter.name;
+    entry.presence.textContent = [t('boss.seatTag'), fighter.defeated ? t('combat.defeated') : ''].filter(Boolean).join(' · ');
+    updateSeatStatus(entry, { hp: fighter.hp, hpMax: fighter.hpMax, hasEa: false, names: { hp: t('stat.hp') } });
+    if (!entry.actionsKey) {
+      entry.actionsKey = 'boss';
+      const focusButton = document.createElement('button');
+      focusButton.type = 'button';
+      focusButton.className = 'seat-action seat-focus';
+      focusButton.addEventListener('click', () => {
+        focusedPlayerId = focusedPlayerId === key ? '' : key;
+        updateTableFocus();
+      });
+      entry.actions.replaceChildren(focusButton);
+    }
+    const lastRoll = latest.get(key);
+    if (!entry.animator.isPlaying()) {
+      const rollId = lastRoll?.id || '';
+      if (entry.shownRollId !== rollId) {
+        entry.shownRollId = rollId;
+        entry.animator.show(lastRoll ? animationSource(lastRoll) : null);
+      }
+      showSeatRoll(entry, lastRoll);
+    }
+  });
+  bossSeats.classList.toggle('is-solo', bossFighters.length === 1);
+  updateTableFocus();
+}
+
+window.addEventListener('room-combat', (event) => {
+  bossFighters = (event.detail?.fighters || []).filter((fighter) => fighter.isBoss);
+  renderBossSeats();
+});
+window.addEventListener('room-state', (event) => {
+  if (!event.detail?.code) {
+    bossFighters = [];
+    renderBossSeats();
+  }
+});
+
 // A última rolagem de cada mesa. As atualizações da sala (alguém entrou, voltou,
 // trocou de cor) não trazem rolagens, então o que já está na mesa é mantido; as que
 // chegam depois (ao vivo ou na lista completa ao entrar) substituem as anteriores.
 function mergeTableRolls(current, incoming) {
   const latest = new Map();
   for (const roll of [...current, ...incoming]) {
-    if (roll && roll.id && roll.targetPlayerId) {
-      latest.set(roll.targetPlayerId, roll);
+    if (roll && roll.id && seatKey(roll)) {
+      latest.set(seatKey(roll), roll);
     }
   }
   return [...latest.values()];
@@ -293,18 +369,18 @@ function renderPartyTable(room) {
   const players = Array.isArray(room.players) ? room.players : [];
   const spectators = Array.isArray(room.spectators) ? room.spectators : [];
   const rolls = mergeTableRolls(sameRoom ? partyState.rolls : [], Array.isArray(room.rolls) ? room.rolls : [])
-    .filter((roll) => players.some((player) => player.id === roll.targetPlayerId));
+    .filter((roll) => roll.seatFighterId || players.some((player) => player.id === roll.targetPlayerId));
   partyState = { ...room, rolls };
   workspace.classList.toggle('in-room', Boolean(room.code));
   workspace.classList.toggle('is-spectator', Boolean(room.isSpectator));
   document.querySelector('#room-heading').textContent = room.name || t('lobby.title1');
-  if (focusedPlayerId && !players.some((player) => player.id === focusedPlayerId)) {
+  if (focusedPlayerId && !focusedPlayerId.startsWith('boss:') && !players.some((player) => player.id === focusedPlayerId)) {
     focusedPlayerId = '';
   }
   const latestRolls = new Map();
   for (const roll of rolls) {
-    if (roll.targetPlayerId) {
-      latestRolls.set(roll.targetPlayerId, roll);
+    if (seatKey(roll)) {
+      latestRolls.set(seatKey(roll), roll);
     }
   }
 
@@ -334,7 +410,7 @@ function renderPartyTable(room) {
     hint.textContent = t('table.emptyHint');
     empty.append(emblem, message, hint);
     partySeats.append(empty);
-    updateTableFocus();
+    renderBossSeats();
     return;
   }
 
@@ -346,7 +422,7 @@ function renderPartyTable(room) {
     }
     updateSeat(entry, player, index, room, latestRolls.get(player.id));
   });
-  updateTableFocus();
+  renderBossSeats();
 }
 
 // Brilho no lugar de quem acabou de receber uma rolagem.
@@ -358,7 +434,7 @@ function flashSeat(entry) {
 
 // Rola os dados na mesa do jogador alvo e chama onDone quando o total aparece.
 function animateOnSeat(roll, onDone) {
-  const entry = seats.get(roll.targetPlayerId);
+  const entry = seats.get(seatKey(roll));
   if (!entry) {
     onDone();
     return;
@@ -379,7 +455,7 @@ function animateOnSeat(roll, onDone) {
 
 function updateTableFocus() {
   document.querySelector('.party-table').classList.toggle('has-focus', Boolean(focusedPlayerId));
-  for (const seat of partySeats.querySelectorAll('.player-seat')) {
+  for (const seat of document.querySelectorAll('.party-table .player-seat')) {
     const focused = seat.dataset.playerId === focusedPlayerId;
     seat.classList.toggle('is-focused', focused);
     const button = seat.querySelector('.seat-focus');
@@ -468,7 +544,7 @@ function recordRoll(localRoll) {
   const roll = echo ? { ...localRoll, ...echo } : localRoll;
   mergeHistory([roll]);
   historyList.scrollTop = 0;
-  const otherRolls = partyState.rolls.filter((entry) => entry.targetPlayerId !== roll.targetPlayerId && entry.id !== roll.id);
+  const otherRolls = partyState.rolls.filter((entry) => seatKey(entry) !== seatKey(roll) && entry.id !== roll.id);
   renderPartyTable({ ...partyState, rolls: [...otherRolls, roll] });
 }
 
@@ -549,6 +625,8 @@ function rollDice(notation, override = null) {
     effectTargetId: effect.effectTargetId || null,
     statusId: effect.statusId || null,
     abilityId: effect.abilityId || null,
+    // Rolagem do mestre pelo chefe: vai para a mesa do chefe.
+    seatFighterId: combat?.bossSeat(effect) || null,
     id: crypto.randomUUID(),
     notation: roll.notation,
     total: roll.total,
@@ -578,7 +656,7 @@ function rollDice(notation, override = null) {
     roomManager?.shareRoll(entry).catch(reportNotSent);
     showFeedback('blind.sentHidden');
     const masked = { ...entry, notation: effect.label || '?', total: 0, output: '', dice: [], extraDice: 0, hidden: true };
-    const seat = seats.get(entry.targetPlayerId);
+    const seat = seats.get(seatKey(entry));
     if (seat) {
       seat.shownRollId = entry.id;
       showSeatRoll(seat, masked);
@@ -678,7 +756,7 @@ roomManager = createRoomManager({
       if (history.some((entry) => entry.id === roll.id)) {
         mergeHistory([roll]);
         partyState.rolls = partyState.rolls.map((entry) => (entry.id === roll.id ? { ...entry, ...roll } : entry));
-        const seat = seats.get(roll.targetPlayerId);
+        const seat = seats.get(seatKey(roll));
         if (seat && seat.shownRollId === roll.id && !seat.animator.isPlaying()) {
           showSeatRoll(seat, roll);
         }
@@ -909,7 +987,8 @@ function renderPowers() {
     if (power.usesPerTurn > 0) {
       details.push(t('power.usesLeft', { left: Math.max(0, power.usesPerTurn - uses), total: power.usesPerTurn }));
     }
-    button.title = [details.join(' · '), blocked ? t(blocked) : ''].filter(Boolean).join(' — ');
+    // A descrição da habilidade aparece ao passar o mouse.
+    button.title = [details.join(' · '), power.description || '', blocked ? t(blocked) : ''].filter(Boolean).join('\n');
     button.addEventListener('click', () => useAbility(sheet, power));
     return button;
   }));

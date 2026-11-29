@@ -125,7 +125,7 @@ public sealed record RollDie(int Sides, double Value, double Natural, bool Used)
 // Applied: quanto foi aplicado de verdade na ficha (ex.: cura limitada pela vida máxima).
 public sealed record SharedRoll(string Id, string PlayerId, string Player, string CharacterName, string TargetPlayerId, string Notation, double Total, string Output, long Timestamp, bool IsPrivate, IReadOnlyList<RollDie> Dice, int ExtraDice, string DiceColor, string DiceStyle,
     string Kind, string? EffectTargetId, string? RecoverStat, string? DamageType, int ManaCost, int? Applied,
-    string? Label = null, bool BlindSees = false, bool Hidden = false);
+    string? Label = null, bool BlindSees = false, bool Hidden = false, string? SeatFighterId = null);
 
 // Teste às cegas pedido pelo mestre (Label: o nome do teste, ex.: "Percepção").
 // SkillId: perícia da ficha do jogador; Notation: rolagem livre quando não é perícia.
@@ -139,4 +139,4 @@ public sealed record BlindRequestView(string Id, string Label, string? SkillId, 
 // RecoverStat: "hp" ou "ea". DamageType: "physical", "magic" ou "pierce". ManaCost: EA gasta na magia.
 public sealed record RollPayload(string Id, string Notation, double Total, string Output, string TargetPlayerId, bool IsPrivate, IReadOnlyList<RollDie>? Dice, int ExtraDice, string? DiceColor, string? DiceStyle,
     string? Kind = null, string? EffectTargetId = null, string? RecoverStat = null, string? DamageType = null, int ManaCost = 0,
-    string? StatusId = null, string? AbilityId = null);
+    string? StatusId = null, string? AbilityId = null, string? SeatFighterId = null);

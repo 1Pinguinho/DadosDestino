@@ -102,7 +102,11 @@ public sealed class BossTemplate
     public int Ea { get; set; }
     public int Actions { get; set; } = 1;
     public string WeaponName { get; set; } = string.Empty;
+    // Dano da arma em dados (ex.: "2d8+4"). WeaponDamage é o formato antigo (dano fixo).
     public int WeaponDamage { get; set; }
+    public string WeaponDice { get; set; } = string.Empty;
+    // Status de dano que não pegam neste chefe.
+    public List<string> Immunities { get; set; } = new();
     public string WeaponType { get; set; } = "physical";
     public Dictionary<string, int> Skills { get; set; } = new();
     public List<Power> Powers { get; set; } = new();
@@ -121,7 +125,10 @@ public sealed class BossTemplate
             Ea = Math.Clamp(boss.Ea, 0, Sheet.MaxStatus),
             Actions = Math.Clamp(boss.Actions, 1, 5),
             WeaponName = Sheet.Clean(boss.WeaponName, 30),
-            WeaponDamage = Math.Clamp(boss.WeaponDamage, 0, Sheet.MaxStatus),
+            WeaponDamage = 0,
+            WeaponDice = Sheet.Clean((boss.WeaponDice ?? string.Empty).Replace(" ", string.Empty), 40) is { Length: > 0 } dice ? dice
+                : boss.WeaponDamage > 0 ? Math.Clamp(boss.WeaponDamage, 0, Sheet.MaxStatus).ToString() : string.Empty,
+            Immunities = (boss.Immunities ?? new()).Where(id => Power.StatusIds.Contains(id)).Distinct().ToList(),
             WeaponType = Power.Kinds.Contains(boss.WeaponType) && boss.WeaponType != "recovery" ? boss.WeaponType : "physical",
             Skills = (boss.Skills ?? new())
                 .Where(pair => Sheet.SkillList.Any(skill => skill.Id == pair.Key))

@@ -344,7 +344,14 @@ export function initSheet() {
             shape ? null : small('power.status', select([['', t('power.noStatus')], ...Object.keys(STATUS_ICONS).map((id) => [id, `${STATUS_ICONS[id]} ${t(`status.${id}`)}`])],
               power.statusId || '', t('power.status'), (value) => { power.statusId = value || null; changed(); })),
           ];
-        return el('div', { class: 'power-card', 'data-kind': power.kind }, top, el('div', { class: 'power-row power-details' }, ...details));
+        // Teste que o alvo rola contra (ataques físicos e de perfuração; magia não tem defesa).
+        if (power.kind === 'physical' || power.kind === 'pierce') {
+          details.push(small('power.defense', select([['', t('power.defenseDefault')], ...skillsOf(sheet).map(([id]) => [id, sheetLabel(sheet, `skill.${id}`)])],
+            power.defenseSkill || '', t('power.defense'), (value) => { power.defenseSkill = value || null; changed(); })));
+        }
+        const description = el('textarea', { class: 'power-description', maxLength: 300, rows: 2, value: power.description || '', placeholder: t('power.description'), 'aria-label': t('power.description') });
+        description.addEventListener('input', () => { power.description = description.value; changed(); });
+        return el('div', { class: 'power-card', 'data-kind': power.kind }, top, el('div', { class: 'power-row power-details' }, ...details), description);
       }));
     };
     draw();
@@ -730,7 +737,37 @@ export function initSheet() {
             drawItems();
             scheduleSave();
           });
-          return el('li', {}, el('span', { text: item }), remove);
+          // Clicar no texto edita: Enter ou sair do campo salva, Esc cancela.
+          const text = el('button', { class: 'sheet-list-text', type: 'button', text: item, title: t('sheet.editItem') });
+          text.addEventListener('click', () => {
+            const editor = el('input', { type: 'text', maxLength: 120, value: item, 'aria-label': t('sheet.editItem') });
+            let done = false;
+            const finish = (keep) => {
+              if (done) {
+                return;
+              }
+              done = true;
+              const value = editor.value.trim();
+              if (keep && value && value !== item) {
+                sheet[key][index] = value;
+                scheduleSave();
+              }
+              drawItems();
+            };
+            editor.addEventListener('keydown', (event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                finish(true);
+              } else if (event.key === 'Escape') {
+                finish(false);
+              }
+            });
+            editor.addEventListener('blur', () => finish(true));
+            text.replaceWith(editor);
+            editor.focus();
+            editor.select();
+          });
+          return el('li', {}, text, remove);
         }));
       };
       drawItems();

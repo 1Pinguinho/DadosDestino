@@ -281,6 +281,11 @@ public sealed class Power
     public string Area { get; set; } = "single";
     // Só chefes: quantas vezes no combate inteiro (0 = sem limite).
     public int MaxUses { get; set; }
+    // Texto livre do jogador (o que a habilidade faz).
+    public string Description { get; set; } = string.Empty;
+    // Teste que o alvo rola para se defender (vazio = Reflexos). Se o alvo não tiver essa
+    // perícia, rola d20 sem bônus.
+    public string? DefenseSkill { get; set; }
 
     public bool IsAttack => Kind != "recovery";
 
@@ -306,6 +311,8 @@ public sealed class Power
             RecoverStat = RecoverStat == "ea" ? "ea" : "hp",
             Area = Area == "area" ? "area" : "single",
             MaxUses = Sheet.Clamp(MaxUses, 0, 99),
+            Description = Sheet.Clean(Description, 300),
+            DefenseSkill = kind is "physical" or "pierce" && CustomSystem.CleanId(DefenseSkill) is { Length: > 0 } defense ? defense : null,
         };
     }
 }

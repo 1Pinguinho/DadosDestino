@@ -592,6 +592,16 @@ public sealed partial class TableHub : Hub
             {
                 throw new HubException("PRIVATE_MASTER_ONLY");
             }
+            // Rolagem do mestre pelo chefe: cai na mesa do chefe.
+            string? seatFighterId = null;
+            if (roll.SeatFighterId is { } seatId)
+            {
+                if (!actor.IsMaster || room.Combat?.Fighters.FirstOrDefault(fighter => fighter.Id == seatId) is not { IsBoss: true })
+                {
+                    throw new HubException("INVALID_ROLL");
+                }
+                seatFighterId = seatId;
+            }
 
             if (kind == "recovery")
             {
@@ -703,7 +713,8 @@ public sealed partial class TableHub : Hub
                 manaCost,
                 applied,
                 blindLabel ?? powerLabel,
-                blindSees);
+                blindSees,
+                SeatFighterId: seatFighterId);
 
             room.Rolls.Add(sharedRoll);
             if (room.Rolls.Count > MaxRollHistory)
@@ -1202,6 +1213,8 @@ public sealed partial class TableHub : Hub
 
     private sealed class RoomState
     {
+        // Rolagens feitas pelo servidor (chefe automático) esperando para ir para a sala.
+        public List<SharedRoll> PendingRolls { get; } = new();
         public Dictionary<string, PlayerState> Players { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, string> ConnectionPlayers { get; } = new(StringComparer.Ordinal);
         public List<SharedRoll> Rolls { get; } = new();

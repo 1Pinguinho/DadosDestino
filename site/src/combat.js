@@ -4,7 +4,7 @@
 // Reflexos, Medicina ou iniciativa (os botões só preenchem e rolam por você).
 import { t, errorText } from './i18n.js';
 import { playTurn } from './sound.js';
-import { skillTest } from './sheet.js';
+import { sheetLabel, skillTest } from './sheet.js';
 import { systemTestNotation } from './systems.js';
 
 // Status de dano do sistema (a mesma lista do servidor) e o ícone de cada um.
@@ -130,6 +130,23 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     return `1d20${agility ? (agility > 0 ? `+${agility}` : agility) : ''}`;
   }
 
+  // Nome de uma perícia (do Abismo; se não for conhecida, o próprio id).
+  const skillName = (id) => {
+    const key = `skill.${id}`;
+    const name = t(key);
+    return name === key ? id : name;
+  };
+
+  // Nome do teste da defesa atual (o da habilidade usada, ou Reflexos).
+  const defenseName = () => {
+    const id = view?.defenseSkill;
+    if (!id) {
+      return t('skill.reflexos');
+    }
+    const name = skillName(id);
+    return name !== id ? name : (getSheet() ? sheetLabel(getSheet(), `skill.${id}`) : id);
+  };
+
   const withBonus = (bonus) => `1d20${bonus ? (bonus > 0 ? `+${bonus}` : bonus) : ''}`;
 
   function eventText(event) {
@@ -139,6 +156,7 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     const params = {
       actor: nameOf(event.actorId), target: nameOf(event.targetId), value: event.value ?? '',
       status: event.statusId ? t(`status.${event.statusId}`) : '',
+      skill: event.skill ? skillName(event.skill) : t('skill.reflexos'),
     };
     const key = `combat.event.${event.type}`;
     let text = t(key, params);
@@ -152,7 +170,9 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       text += ` — ${t('combat.critical')}`;
     }
     if (event.statusId && event.type === 'damage') {
-      text += ` + ${STATUS_ICONS[event.statusId] || ''} ${t(`status.${event.statusId}`)}`;
+      text += event.immune
+        ? ` — ${t('combat.immune', { target: params.target, status: t(`status.${event.statusId}`) })}`
+        : ` + ${STATUS_ICONS[event.statusId] || ''} ${t(`status.${event.statusId}`)}`;
     }
     return text;
   }
@@ -289,10 +309,10 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     const boss = current.boss;
     const row = document.createElement('div');
     row.className = 'boss-actions-row';
-    if (attacks && (boss.weaponName || boss.weaponDamage > 0)) {
+    if (attacks && (boss.weaponName || boss.weaponDice)) {
       const skill = { magic: 'magia', pierce: 'pontaria' }[boss.weaponType] || 'luta';
       const notation = withBonus(boss.skills?.[skill] || 0);
-      row.append(button(`⚔ ${boss.weaponName || t('boss.weapon')} (${boss.weaponDamage})`,
+      row.append(button(`⚔ ${boss.weaponName || t('boss.weapon')} (${boss.weaponDice || '0'})`,
         () => rollNotation(notation, { kind: 'attack', abilityId: 'weapon', damageType: boss.weaponType }), 'combat-button'));
     }
     for (const power of boss.powers || []) {
@@ -367,9 +387,18 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
           text = t('combat.counterOther', { actor: counter.name, target: current?.name || '' });
         }
       } else if (view.step === 'reflex' && target && controls(target)) {
-        text = t('combat.underAttack', { actor: current?.name || '', total: view.attackTotal, target: target.name });
-        const notation = target.isBoss ? withBonus(target.reflex) : ownTest('reflexos', target.reflex);
-        actions.append(button(t('combat.rollButton', { what: t('skill.reflexos'), notation }), () => rollNotation(notation, { kind: 'reflex' }), 'combat-button is-primary'));
+        text = t('combat.underAttack', { actor: current?.name || '', total: view.attackTotal, target: target.name, skill: defenseName() });
+        // A habilidade pode pedir outro teste no lugar de Reflexos; sem a perícia, d20 sem bônus.
+        const skill = view.defenseSkill || null;
+        const sheet = getSheet();
+        let bonus = target.reflex;
+        let what = t('skill.reflexos');
+        if (skill) {
+          bonus = target.isBoss ? (target.boss?.skills?.[skill] || 0) : (sheet ? skillTest(sheet, skill) : 0);
+          what = target.isBoss || !sheet ? skillName(skill) : sheetLabel(sheet, `skill.${skill}`);
+        }
+        const notation = target.isBoss ? withBonus(bonus) : ownTest(skill || 'reflexos', bonus);
+        actions.append(button(t('combat.rollButton', { what, notation }), () => rollNotation(notation, { kind: 'reflex' }), 'combat-button is-primary'));
       } else if (controls(current)) {
         if (view.step === 'damage') {
           // O tipo já foi escolhido antes do ataque; o status (se tiver) entra junto.
@@ -389,7 +418,11 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
             actions.append(button(t('combat.rollDamage'), () => selectDamage(view.attackType), 'combat-button is-primary'));
           }
         } else if (view.step === 'reflex') {
-          text = t('combat.waitingReflex', { target: target?.name || '', total: view.attackTotal });
+          text = t('combat.waitingReflex', { target: target?.name || '', total: view.attackTotal, skill: defenseName() });
+          // O mestre (atacando com um chefe) pode passar a defesa do alvo: o dano entra.
+          if (isMaster() && target) {
+            actions.append(button(t('combat.skipDefense', { name: target.name }), () => run('SkipDefense')));
+          }
         } else if (!target) {
           text = t(current.isBoss ? 'combat.bossTurn' : 'combat.yourTurn', { name: current.name });
           if (current.isBoss && current.boss?.powers?.some((power) => power.kind === 'recovery')) {
@@ -409,10 +442,13 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
         }
       } else if (current) {
         text = view.step === 'reflex'
-          ? t('combat.othersReflex', { actor: current.name, target: target?.name || '' })
+          ? t('combat.othersReflex', { actor: current.name, target: target?.name || '', skill: defenseName() })
           : t('combat.turnOf', { name: current.name });
         if (isMaster()) {
-          actions.append(button(t('combat.passFor', { name: current.name }), () => run('PassTurn')));
+          // Na defesa, o mestre passa a defesa do alvo (o dano entra); fora dela, a vez.
+          actions.append(view.step === 'reflex' && target
+            ? button(t('combat.skipDefense', { name: target.name }), () => run('SkipDefense'))
+            : button(t('combat.passFor', { name: current.name }), () => run('PassTurn')));
         }
       }
     }
@@ -755,6 +791,29 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     },
     // Para as habilidades no rolador: se está em combate, se é a sua vez de agir e
     // se já escolheu um alvo inimigo; usos e recarga de cada habilidade.
+    // Mesa do chefe para uma rolagem de combate que o mestre faz por ele (ou null).
+    bossSeat(effect) {
+      room = getRoom();
+      if (!view || !isMaster() || !effect) {
+        return null;
+      }
+      if (effect.kind === 'initiative') {
+        return fighter(effect.effectTargetId)?.isBoss ? effect.effectTargetId : null;
+      }
+      const current = fighter(view.currentId);
+      const target = fighter(view.targetId);
+      const counter = fighter(view.counterId);
+      if (effect.kind === 'reflex') {
+        return target?.isBoss ? target.id : null;
+      }
+      if (effect.kind === 'damage' && view.step === 'counter') {
+        return counter?.isBoss ? counter.id : null;
+      }
+      if (effect.kind === 'attack' || effect.kind === 'damage') {
+        return current?.isBoss ? current.id : null;
+      }
+      return null;
+    },
     powerState() {
       room = getRoom();
       const me = mine();

@@ -539,8 +539,10 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 .quick-chip { position: relative; display: inline-flex; align-items: baseline; gap: 6px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 3px; background: transparent; color: var(--muted); cursor: pointer; font-size: 11px; transition: border-color .16s, color .16s; }
 .quick-chip b { color: var(--accent); font: 10px var(--mono); }
 .quick-chip:hover { border-color: var(--warm); color: var(--warm); }
-.quick-chip.is-removable { padding-right: 24px; border-style: dashed; }
-.quick-chip.is-removable::after { position: absolute; top: 50%; right: 8px; color: var(--warm); content: '\00d7'; font-size: 13px; transform: translateY(-50%); }
+.quick-chip-edit { display: inline-flex; align-items: stretch; }
+.quick-chip.is-editable { border-style: dashed; border-radius: 3px 0 0 3px; }
+.quick-chip-remove { min-width: 26px; border: 1px dashed var(--line); border-left: 0; border-radius: 0 3px 3px 0; background: transparent; color: var(--warm); cursor: pointer; font-size: 13px; }
+.quick-chip-remove:hover { background: color-mix(in srgb, var(--warm) 14%, transparent); }
 .quick-add { min-width: 34px; justify-content: center; border-style: dashed; color: var(--accent-strong); font-size: 14px; line-height: 1; }
 .shortcut-form { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto auto; gap: 7px; margin-top: 9px; animation: reveal .18s ease-out both; }
 .shortcut-form input { min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 3px; background: var(--field); color: var(--ink); font: 12px var(--mono); }
@@ -917,6 +919,9 @@ html.reduce-motion .reaction-float { animation: reaction-still 2.4s steps(1, end
 .sheet-list-items { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; }
 .sheet-list-items li { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 3px; background: var(--field); font: 12px var(--serif); }
 .sheet-list-items li span { flex: 1; overflow-wrap: anywhere; }
+.sheet-list-text { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--ink); font: inherit; text-align: left; overflow-wrap: anywhere; cursor: text; }
+.sheet-list-text:hover { color: var(--warm); }
+.sheet-list-items li input { flex: 1; min-width: 0; height: 26px; }
 .sheet-list-items .text-button { font-size: 13px; }
 .quick-editor { display: grid; gap: 6px; margin-bottom: 10px; }
 .quick-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 150px 20px; align-items: center; gap: 6px; }
@@ -1227,3 +1232,12 @@ html.reduce-motion .seat-weather { display: none; }
 .boss-control-name { font: 600 13px var(--serif); }
 .boss-control select { height: 30px; padding: 0 6px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface); color: var(--ink); font: 10px var(--mono); }
 .boss-auto[aria-pressed='true'] { border-color: var(--warm); color: var(--warm); }
+/* Mesas dos chefes: seção própria, acima dos jogadores. */
+.boss-section { display: grid; gap: 8px; margin-bottom: 14px; }
+.boss-section[hidden] + .players-label { display: none; }
+.players-label { display: block; margin-bottom: 8px; }
+.boss-seat .seat-avatar { font-size: 16px; }
+.boss-seat.is-defeated { opacity: .55; filter: grayscale(.6); }
+.power-description { width: 100%; min-height: 44px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--field); color: var(--ink); font: 12px/1.45 var(--serif); resize: vertical; }
+.boss-immunities { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.boss-immunity { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font: 11px var(--serif); cursor: pointer; }

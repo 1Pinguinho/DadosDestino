@@ -183,7 +183,8 @@ export function initShield({ manager }) {
       const stats = `${t('combat.bossHp')} ${boss.hp} · ${t('combat.bossReflex')} ${boss.reflexBonus >= 0 ? '+' : ''}${boss.reflexBonus}`
         + ` · ${t('resist.physical')} ${boss.resistPhysical} · ${t('resist.magic')} ${boss.resistMagic} · ${t('resist.pierce')} ${boss.resistPierce}`;
       const combatInfo = [
-        boss.weaponName || boss.weaponDamage ? `⚔ ${boss.weaponName || t('boss.weapon')} ${boss.weaponDamage}` : '',
+        boss.weaponName || boss.weaponDice ? `⚔ ${boss.weaponName || t('boss.weapon')} ${boss.weaponDice || ''}`.trim() : '',
+        boss.immunities?.length ? `${t('boss.immunities')}: ${boss.immunities.map((id) => STATUS_ICONS[id] || id).join(' ')}` : '',
         boss.ea ? `${t('boss.ea')} ${boss.ea}` : '',
         (boss.actions || 1) > 1 ? t('boss.actionsCount', { count: boss.actions }) : '',
         boss.powers?.length ? t('boss.powersCount', { count: boss.powers.length }) : '',
@@ -195,7 +196,7 @@ export function initShield({ manager }) {
     const add = el('button', { class: 'room-button', type: 'button', text: t('shield.bossNew') });
     add.addEventListener('click', () => {
       bossFormElement = null;
-      editing = { name: '', hp: 100, ea: 0, actions: 1, reflexBonus: 0, resistPhysical: 0, resistMagic: 0, resistPierce: 0, weaponName: '', weaponDamage: 0, weaponType: 'physical', skills: {}, powers: [], note: '' };
+      editing = { name: '', hp: 100, ea: 0, actions: 1, reflexBonus: 0, resistPhysical: 0, resistMagic: 0, resistPierce: 0, weaponName: '', weaponDice: '', immunities: [], weaponType: 'physical', skills: {}, powers: [], note: '' };
       render();
     });
     return section('shield.bossesTitle',
@@ -231,9 +232,20 @@ export function initShield({ manager }) {
     const physical = field('resist.physical', 'number', editing.resistPhysical, { min: 0, max: 999 });
     const magic = field('resist.magic', 'number', editing.resistMagic, { min: 0, max: 999 });
     const pierce = field('resist.pierce', 'number', editing.resistPierce, { min: 0, max: 999 });
-    // Arma principal: o ataque básico do chefe, com dano fixo.
+    // Arma principal: o ataque básico do chefe, que rola o dado de dano (ex.: 2d8+4).
     const weaponName = field('boss.weaponName', 'text', editing.weaponName || '', { maxLength: 30, placeholder: t('boss.weaponPlaceholder') });
-    const weaponDamage = field('boss.weaponDamage', 'number', editing.weaponDamage ?? 0, { min: 0, max: 9999 });
+    const weaponDamage = field('boss.weaponDice', 'text', editing.weaponDice || (editing.weaponDamage ? String(editing.weaponDamage) : ''), { maxLength: 40, placeholder: '2d8+4', spellcheck: false });
+    // Imunidades: status de dano que não pegam neste chefe.
+    editing.immunities ||= [];
+    const immunities = el('div', { class: 'boss-immunities' }, ...Object.keys(STATUS_ICONS).map((id) => {
+      const box = el('input', { type: 'checkbox', checked: editing.immunities.includes(id) });
+      box.addEventListener('change', () => {
+        editing.immunities = box.checked
+          ? [...new Set([...editing.immunities, id])]
+          : editing.immunities.filter((item) => item !== id);
+      });
+      return el('label', { class: 'boss-immunity' }, box, el('span', { text: `${STATUS_ICONS[id]} ${t(`status.${id}`)}` }));
+    }));
     const weaponType = choose(['physical', 'magic', 'pierce'].map((id) => [id, t(`kind.${id}`)]), editing.weaponType || 'physical', t('boss.weaponType'));
     const note = el('textarea', { maxLength: 300, rows: 2, value: editing.note || '', placeholder: t('shield.bossNote'), 'aria-label': t('shield.bossNote') });
 
@@ -293,10 +305,18 @@ export function initShield({ manager }) {
           status.addEventListener('change', set('statusId', (value) => value || null));
           extra.unshift(el('label', { class: 'power-field' }, el('span', { text: t('power.skill') }), skill));
           extra.push(el('label', { class: 'power-field' }, el('span', { text: t('power.status') }), status));
+          // Teste que o jogador rola contra (sem a perícia, ele rola d20 sem bônus).
+          if (power.kind !== 'magic') {
+            const defense = choose([['', t('power.defenseDefault')], ...SKILLS.map(([id]) => [id, t(`skill.${id}`)])], power.defenseSkill || '', t('power.defense'));
+            defense.addEventListener('change', set('defenseSkill', (value) => value || null));
+            extra.push(el('label', { class: 'power-field' }, el('span', { text: t('power.defense') }), defense));
+          }
         }
+        const description = el('textarea', { class: 'power-description', maxLength: 300, rows: 2, value: power.description || '', placeholder: t('power.description'), 'aria-label': t('power.description') });
+        description.addEventListener('input', set('description'));
         return el('div', { class: 'power-card', 'data-kind': power.kind },
           el('div', { class: 'power-row' }, pname, kind, notation, remove),
-          el('div', { class: 'power-row power-details' }, ...extra));
+          el('div', { class: 'power-row power-details' }, ...extra), description);
       }));
     };
     drawPowers();
@@ -317,6 +337,7 @@ export function initShield({ manager }) {
       el('span', { class: 'field-label', text: t('boss.weapon') }),
       el('div', { class: 'boss-form-grid' }, weaponName.label, weaponDamage.label,
         el('label', { class: 'sheet-field' }, el('span', { text: t('boss.weaponType') }), weaponType)),
+      el('span', { class: 'field-label', text: t('boss.immunities') }), el('p', { class: 'field-hint', text: t('boss.immunitiesHint') }), immunities,
       el('span', { class: 'field-label', text: t('boss.skills') }), skillsBox,
       el('span', { class: 'field-label', text: t('power.title') }), powersBox, addPower,
       note,
@@ -335,7 +356,7 @@ export function initShield({ manager }) {
         ea: number(ea.input),
         actions: number(actions.input),
         weaponName: weaponName.input.value,
-        weaponDamage: number(weaponDamage.input),
+        weaponDice: weaponDamage.input.value.replace(/\s+/g, ''),
         weaponType: weaponType.value,
         note: note.value,
       });
@@ -360,7 +381,8 @@ export function initShield({ manager }) {
         ea: Math.max(0, editing.ea),
         actions: Math.min(5, Math.max(1, editing.actions)),
         weaponName: editing.weaponName.trim(),
-        weaponDamage: Math.max(0, editing.weaponDamage),
+        weaponDice: (editing.weaponDice || '').slice(0, 40),
+        immunities: [...(editing.immunities || [])],
         weaponType: editing.weaponType,
         skills: { ...editing.skills },
         powers: editing.powers.filter((power) => (power.name || '').trim() && (power.notation || '').trim()),
