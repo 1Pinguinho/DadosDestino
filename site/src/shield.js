@@ -4,7 +4,7 @@
 import { t, errorText } from './i18n.js';
 import { api, currentAccount, onAccountChange } from './account.js';
 import { SKILLS } from './sheet.js';
-import { STATUS_ICONS } from './combat.js';
+import { STATUS_ICONS, combatTimesRow } from './combat.js';
 import { newPower, powerCard, statusPicker, statusChips } from './power-editor.js';
 import { AMBIENT_SCENES } from './ambient.js';
 import { icon, KIND_ICONS } from './icons.js';
@@ -53,6 +53,7 @@ export function initShield({ manager }) {
   let presetFormElement = null;
   let armedPresetDelete = '';
   let presetFeedback = '';
+  let combatTimes = null; // tempo da vez e da defesa desta mesa
   // O que o mestre já escolheu no teste às cegas (a aba redesenha quando a sala muda).
   const blindChoice = { who: '', test: 'percepcao', notation: '1d20', label: '', sees: false };
 
@@ -633,6 +634,31 @@ export function initShield({ manager }) {
     return form;
   }
 
+  // ---------- tempo do combate ----------
+  function timesSection() {
+    if (!combatTimes) {
+      return '';
+    }
+    return section('time.title', el('p', { class: 'field-hint', text: t('time.hint') }),
+      combatTimesRow(combatTimes.turnSeconds, combatTimes.defenseSeconds, async (turn, defense) => {
+        try {
+          await manager.invoke('SetCombatTimes', turn, defense);
+          combatTimes = { turnSeconds: turn, defenseSeconds: defense };
+        } catch {
+          // Sem conexão: fica como estava.
+        }
+      }));
+  }
+
+  async function loadTimes() {
+    try {
+      combatTimes = await manager.invoke('GetCombatTimes');
+    } catch {
+      combatTimes = null;
+    }
+    render();
+  }
+
   // ---------- trilha ambiente ----------
   function ambientSection() {
     const group = el('div', { class: 'segmented ambient-scenes', role: 'group', 'aria-label': t('shield.ambientTitle') });
@@ -695,6 +721,7 @@ export function initShield({ manager }) {
         el('h2', { id: 'shield-title', text: t('shield.title') }))),
       blindSection(),
       ambientSection(),
+      timesSection(),
       bossSection(),
       presetSection() || '',
       notesSection());
@@ -712,6 +739,7 @@ export function initShield({ manager }) {
       if (room?.isMaster) {
         loadNotes();
         loadArmed();
+        loadTimes();
         if (presets === null) {
           loadPresets();
         }
@@ -727,6 +755,9 @@ export function initShield({ manager }) {
     render();
   });
   window.addEventListener('room-combat', (event) => {
+    if (event.detail?.turnSeconds !== undefined) {
+      combatTimes = { turnSeconds: event.detail.turnSeconds, defenseSeconds: event.detail.defenseSeconds };
+    }
     const wasActive = combatActive;
     combatActive = Boolean(event.detail);
     // O combate começou: o combate pronto armado já entrou (e desarmou).

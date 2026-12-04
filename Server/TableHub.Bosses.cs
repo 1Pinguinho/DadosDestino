@@ -48,7 +48,8 @@ public sealed partial class TableHub
             combat.AbilityNotation = current.WeaponDice.Length > 0 ? current.WeaponDice : "0";
         }
         // Buff de perícia: entra no total do ataque.
-        total += SkillBuff(current, power?.Skill ?? (type switch { "magic" => "magia", "pierce" => "pontaria", _ => "luta" }));
+        total += SkillBuff(current, power?.Skill ?? (type switch { "magic" => "magia", "pierce" => "pontaria", _ => "luta" }))
+            + AttackCondition(current, target);
         combat.TargetId = target.Id;
         combat.AttackType = type;
         combat.DefenseSkill = power?.DefenseSkill;
@@ -75,11 +76,11 @@ public sealed partial class TableHub
                 return;
             }
             combat.Step = "damage";
-            combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+            combat.StepEndsUtc = combat.TurnDeadline();
             return;
         }
         combat.Step = "reflex";
-        combat.StepEndsUtc = DateTime.UtcNow + DefenseTime;
+        combat.StepEndsUtc = combat.DefenseDeadline();
         combat.LastEvent = new CombatEvent("attack", current.Id, target.Id, total) { Critical = combat.Critical, AbilityName = combat.AbilityName };
     }
 
@@ -87,7 +88,7 @@ public sealed partial class TableHub
     // rola a defesa: não passou = dano inteiro e status; passou = metade; 20 natural = 1/4.
     private static void StartAreaAttack(RoomState room, CombatState combat, Fighter current, List<Fighter> targets, Power power, int total, int? natural)
     {
-        total += SkillBuff(current, power.Skill);
+        total += SkillBuff(current, power.Skill) + AttackCondition(current, null);
         combat.ResetAction();
         combat.AbilityName = power.Name;
         combat.AbilityNotation = power.Notation;
@@ -111,13 +112,13 @@ public sealed partial class TableHub
             combat.AreaTargets.Add(new AreaTarget { Id = target.Id });
         }
         combat.Step = "areaDefense";
-        combat.StepEndsUtc = DateTime.UtcNow + DefenseTime;
+        combat.StepEndsUtc = combat.DefenseDeadline();
         combat.LastEvent = new CombatEvent("areaAttack", current.Id, null, total) { Critical = combat.Critical, AbilityName = power.Name, Skill = power.DefenseSkill };
     }
 
     private static void ResolveAreaDefense(RoomState room, CombatState combat, Fighter defender, int total, int? natural)
     {
-        total += SkillBuff(defender, combat.DefenseSkill ?? "reflexos");
+        total += SkillBuff(defender, combat.DefenseSkill ?? "reflexos") + DefenseCondition(defender);
         var entry = combat.AreaTargets.First(area => area.Id == defender.Id);
         entry.Defense = total;
         entry.Fraction = natural == 20 ? 0.25 : total >= combat.AttackTotal ? 0.5 : 1;
@@ -133,7 +134,7 @@ public sealed partial class TableHub
             return;
         }
         combat.Step = "damage";
-        combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+        combat.StepEndsUtc = combat.TurnDeadline();
         combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
     }
 
@@ -152,7 +153,7 @@ public sealed partial class TableHub
     // (empate é da defesa).
     private static void ResolveDefense(RoomState room, CombatState combat, Fighter target, int total, int? natural)
     {
-        total += SkillBuff(target, combat.DefenseSkill ?? "reflexos");
+        total += SkillBuff(target, combat.DefenseSkill ?? "reflexos") + DefenseCondition(target);
         var current = combat.Current!;
         combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
         if (natural == 20)
@@ -163,7 +164,7 @@ public sealed partial class TableHub
             combat.FixedDamage = null;
             combat.Step = "counter";
             combat.CounterId = target.Id;
-            combat.StepEndsUtc = DateTime.UtcNow + ReactionTime;
+            combat.StepEndsUtc = combat.ReactionDeadline();
             combat.LastEvent = new CombatEvent("counter", target.Id, current.Id, total);
             return;
         }
@@ -177,7 +178,7 @@ public sealed partial class TableHub
                 return;
             }
             combat.Step = "damage";
-            combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+            combat.StepEndsUtc = combat.TurnDeadline();
             return;
         }
         current.Stats.Misses++;
@@ -193,7 +194,7 @@ public sealed partial class TableHub
         var current = combat.Current!;
         var type = combat.AttackType;
         // Buff de dano de quem ataca.
-        raw = Math.Max(0, raw + DamageBuff(current));
+        raw = WeakenDamage(current, Math.Max(0, raw + DamageBuff(current)));
         // Segunda fase do chefe: bônus de dano.
         if (current.Phase == 2 && current.Phase2 is { } phase)
         {
@@ -279,7 +280,7 @@ public sealed partial class TableHub
         {
             current.ActionsLeft--;
             combat.ResetAction();
-            combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+            combat.StepEndsUtc = combat.TurnDeadline();
             combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
             return;
         }
@@ -298,7 +299,7 @@ public sealed partial class TableHub
             return;
         }
         combat.Step = "damage";
-        combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+        combat.StepEndsUtc = combat.TurnDeadline();
         combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
     }
 
@@ -356,7 +357,8 @@ public sealed partial class TableHub
         fighter.WeaponType = template.WeaponType;
         fighter.Skills = new Dictionary<string, int>(template.Skills, StringComparer.Ordinal);
         fighter.Powers = template.Powers.Select(power => power.Normalized()).Concat(ItemPowers(template.Inventory)).ToList();
-        fighter.ItemStock = template.Inventory.Where(item => item.Usable).ToDictionary(item => item.Id, item => item.Quantity, StringComparer.Ordinal);
+        fighter.ItemStock = template.Inventory.ToDictionary(item => item.Id, item => item.Quantity, StringComparer.Ordinal);
+        fighter.Inventory = template.Inventory.ToList();
     }
 
     private static BossTemplate? MasterTemplate(RoomState room, string templateId) =>
@@ -466,7 +468,7 @@ public sealed partial class TableHub
         {
             // Poção: uma por turno, sem gastar a vez.
             boss.PotionUsed = true;
-            combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+            combat.StepEndsUtc = combat.TurnDeadline();
             combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
             return;
         }
@@ -476,6 +478,7 @@ public sealed partial class TableHub
     // ---------- combate automático ----------
 
     private static bool CanUse(Fighter boss, Power power) =>
+        !SilencedBlocks(boss, power.Kind) &&
         (!power.Phase2Only || boss.Phase == 2)
         && power.EaCost <= boss.Ea
         && !(power.ItemId is { } itemId && (boss.ItemsLeft(itemId) <= 0 || (power.Kind == "recovery" && boss.PotionUsed)))

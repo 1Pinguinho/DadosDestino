@@ -264,6 +264,12 @@ public sealed partial class TableHub : Hub
                     MasterNotes = saved.MasterNotes ?? string.Empty,
                     System = "abismo",
                     ArmedPresetId = saved.ArmedPresetId,
+                    TurnSeconds = CombatTimes.Contains(saved.TurnSeconds) ? saved.TurnSeconds : 60,
+                    DefenseSeconds = CombatTimes.Contains(saved.DefenseSeconds) ? saved.DefenseSeconds : 60,
+                    Chest = (saved.Chest ?? new()).Where(entry => entry?.Item is not null).Take(MaxChestItems)
+                        .Select(entry => new ChestItem { Item = entry.Item.Normalized(), From = Sheet.Clean(entry.From, 40) })
+                        .Where(entry => entry.Item.Name.Length > 0 && entry.Item.Quantity > 0).ToList(),
+                    ChestOpen = saved.ChestOpen,
                 });
             }
         }
@@ -400,6 +406,10 @@ public sealed partial class TableHub : Hub
             MasterNotes = room.MasterNotes,
             System = room.System,
             ArmedPresetId = room.ArmedPresetId,
+            TurnSeconds = room.TurnSeconds,
+            DefenseSeconds = room.DefenseSeconds,
+            Chest = room.Chest.Select(entry => new ChestEntry { Item = entry.Item, From = entry.From }).ToList(),
+            ChestOpen = room.ChestOpen,
         });
     }
 
@@ -555,6 +565,8 @@ public sealed partial class TableHub : Hub
             {
                 throw new HubException("PRIVATE_MASTER_ONLY");
             }
+            // Desfazer: cópia antes de a rolagem mexer no combate ou nas fichas.
+            var undoSnapshot = TakeSnapshot(room);
             // Rolagem do mestre pelo chefe: cai na mesa do chefe.
             string? seatFighterId = null;
             if (roll.SeatFighterId is { } seatId)
@@ -578,6 +590,17 @@ public sealed partial class TableHub : Hub
                 if (drinker.AccountId is null || AccountStore.Instance.Status(drinker.AccountId) is null)
                 {
                     throw new HubException("NO_SHEET");
+                }
+                // Poção do inventário: precisa ter e gasta uma (o que ela cura vem do item).
+                if (roll.AbilityId is { } potionId && potionId.StartsWith("item", StringComparison.Ordinal))
+                {
+                    var potion = FindPower(actor, potionId);
+                    if (potion.Kind != "recovery")
+                    {
+                        throw new HubException("INVALID_ROLL");
+                    }
+                    recoverStat = potion.RecoverStat;
+                    SpendSheetItem(actor, potion.ItemId!, changedAccounts);
                 }
                 var amount = (int)Math.Max(0, Math.Min(Sheet.MaxStatus, Math.Floor(roll.Total)));
                 int before = 0, after = 0;
@@ -652,6 +675,12 @@ public sealed partial class TableHub : Hub
             {
                 changedAccounts.AddRange(activeCombat.ChangedAccounts);
                 activeCombat.ChangedAccounts.Clear();
+            }
+            CommitSnapshot(room, undoSnapshot);
+            if (combatChanged)
+            {
+                // De novo: o botão Desfazer do mestre já mostra esta ação.
+                combatView = CombatViews(room);
             }
 
             sharedRoll = new SharedRoll(
@@ -1184,8 +1213,18 @@ public sealed partial class TableHub : Hub
         public List<ChatMessage> Chat { get; } = new();
         public List<RoomNote> Notes { get; set; } = new();
         public CombatState? Combat { get; set; }
+        // Tempo da vez e da defesa no combate (segundos; 0 = sem limite).
+        public int TurnSeconds { get; set; } = 60;
+        public int DefenseSeconds { get; set; } = 60;
         // Combate pronto que entra sozinho no próximo combate.
         public string? ArmedPresetId { get; set; }
+        // Desfazer: cópias do combate antes das últimas ações (a mais nova no fim).
+        public List<UndoSnapshot> Undo { get; } = new();
+        // Baú de loot: itens esperando dono; liberado = os jogadores pegam sozinhos.
+        public List<ChestItem> Chest { get; set; } = new();
+        public bool ChestOpen { get; set; }
+        // O baú mudou dentro de uma ação do combate (vai junto na próxima atualização).
+        public bool ChestDirty { get; set; }
         public string MasterNotes { get; set; } = string.Empty;
         public string Ambient { get; set; } = string.Empty;
         public string System { get; set; } = "abismo";

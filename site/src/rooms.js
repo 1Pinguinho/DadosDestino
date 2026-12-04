@@ -1071,6 +1071,18 @@ connection.on('AmbientChanged', (scene) => {
   }
 });
 
+connection.on('ChestUpdated', (chest) => {
+  if (activeRoom) {
+    window.dispatchEvent(new CustomEvent('room-chest', { detail: chest }));
+  }
+});
+
+connection.on('ItemReceived', (received) => {
+  if (activeRoom) {
+    window.dispatchEvent(new CustomEvent('room-item-received', { detail: received }));
+  }
+});
+
 connection.on('BlindRequest', (request) => {
   window.dispatchEvent(new CustomEvent('room-blind-requests', { detail: { requests: [request], replace: false } }));
 });

@@ -16,6 +16,7 @@ import { initNotes } from './notes.js';
 import { describeEffect, initRollKind } from './rollkind.js';
 import { initCombat } from './combat.js';
 import { initShield } from './shield.js';
+import { initChest } from './chest.js';
 import { icon, statusIcon, POWER_KIND_ICONS } from './icons.js';
 import { initAmbient } from './ambient.js';
 import { applySeatLook, initSeatLookSettings } from './seatlook.js';
@@ -934,6 +935,7 @@ window.addEventListener('room-state', (event) => {
 selectRoomView('table');
 
 initShield({ manager: roomManager });
+initChest({ manager: roomManager });
 initAmbient();
 initSeatLookSettings();
 initHome();
@@ -1065,14 +1067,17 @@ function useAbility(sheet, power) {
 function renderPowers() {
   const sheet = currentAccount() && partyState.code && !partyState.isSpectator ? sheets.active() : null;
   const powers = (sheet?.powers || []).filter((power) => power.name && (power.notation || power.kind === 'buff'));
-  powersBlock.hidden = powers.length === 0;
+  // Itens usáveis da ficha (com quantidade): poções, armas e consumíveis.
+  const items = (sheet?.items || []).filter((item) => item.name && item.notation && item.category !== 'other' && item.quantity > 0);
+  powersBlock.hidden = powers.length === 0 && items.length === 0;
   if (!sheet) {
     powersList.replaceChildren();
     return;
   }
   const state = combat.powerState();
   // Alvo das curas individuais: você ou outro jogador com ficha.
-  const needsTarget = powers.some((power) => (power.kind === 'recovery' || power.kind === 'buff') && power.area !== 'area');
+  const needsTarget = powers.some((power) => (power.kind === 'recovery' || power.kind === 'buff') && power.area !== 'area')
+    || items.some((item) => item.category === 'potion');
   powerTarget.hidden = !needsTarget;
   const previous = powerTarget.value;
   powerTarget.replaceChildren(new Option(t('kind.onMe'), ''),
@@ -1120,6 +1125,12 @@ function renderPowers() {
     button.addEventListener('click', () => useAbility(sheet, power));
     return button;
   }));
+  if (items.length) {
+    const label = document.createElement('span');
+    label.className = 'field-label items-label';
+    label.textContent = t('roller.items');
+    powersList.append(label, ...items.map((item) => itemChip(sheet, item)));
+  }
 }
 sheets.onChange(renderPowers);
 onAccountChange(renderPowers);
@@ -1150,3 +1161,49 @@ document.addEventListener('click', (event) => {
     help.open = false;
   }
 });
+
+// Botão de um item da ficha no rolador.
+const ITEM_CHIP_ICONS = { potion: 'potion', weapon: 'sword', consumable: 'bomb' };
+function itemChip(sheet, item) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'quick-chip power-chip item-chip';
+  button.dataset.kind = item.category === 'potion' ? 'recovery' : item.damageType || 'physical';
+  const label = document.createElement('span');
+  label.append(icon(ITEM_CHIP_ICONS[item.category] || 'potion', 'power-chip-kind'), item.name);
+  const meta = document.createElement('b');
+  meta.textContent = `${item.notation} · ×${item.quantity}`;
+  button.append(label, meta);
+  button.title = t(`item.cat.${item.category}`);
+  button.addEventListener('click', () => useItem(sheet, item));
+  return button;
+}
+
+// Usar um item: poção cura (você ou o aliado escolhido); arma e consumível atacam o alvo
+// escolhido no combate (fora dele, só rolam o dado).
+function useItem(sheet, item) {
+  const state = combat.powerState();
+  const abilityId = `item${item.id}`;
+  if (item.category === 'potion') {
+    notationInput.value = item.notation;
+    rollDice(item.notation, { kind: 'recovery', recoverStat: item.recoverStat || 'hp', effectTargetId: powerTarget.value || null, abilityId });
+    return;
+  }
+  if (!state.inCombat) {
+    notationInput.value = item.notation;
+    rollDice(item.notation, { kind: 'normal', label: item.name });
+    return;
+  }
+  if (!state.myTurnAct) {
+    showFeedback('power.notYourTurn');
+    return;
+  }
+  if (!state.targetEnemy) {
+    showFeedback('power.chooseTarget');
+    return;
+  }
+  const skill = { magic: 'magia', pierce: 'pontaria' }[item.damageType] || 'luta';
+  const notation = `1d20${signed(skillTest(sheet, skill))}`;
+  notationInput.value = notation;
+  rollDice(notation, { kind: 'attack', abilityId, damageType: item.damageType || 'physical' });
+}

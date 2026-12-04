@@ -10,11 +10,47 @@ public sealed partial class TableHub
     private static int? NaturalD20(RollPayload roll) =>
         roll.Dice?.FirstOrDefault(die => die.Sides == 20 && die.Used) is { } die ? (int)die.Natural : null;
 
-    private static Power FindPower(PlayerState actor, string powerId) =>
-        actor.AccountId is { } accountId
-            ? AccountStore.Instance.ReadActive(accountId, sheet => sheet.Powers.FirstOrDefault(power => power.Id == powerId))
-              ?? throw new HubException("NO_ABILITY")
-            : throw new HubException("NO_SHEET");
+    private static Power FindPower(PlayerState actor, string powerId)
+    {
+        if (actor.AccountId is not { } accountId)
+        {
+            throw new HubException("NO_SHEET");
+        }
+        // Item da ficha (arma ou consumível no ataque): vira habilidade como os do chefe.
+        if (powerId.StartsWith("item", StringComparison.Ordinal))
+        {
+            var itemId = powerId[4..];
+            return AccountStore.Instance.ReadActive(accountId, sheet => sheet.Items.FirstOrDefault(item => item.Id == itemId)) is { Usable: true } item
+                ? ItemPowers(new[] { item }).First()
+                : throw new HubException("NO_ITEM");
+        }
+        return AccountStore.Instance.ReadActive(accountId, sheet => sheet.Powers.FirstOrDefault(power => power.Id == powerId))
+            ?? throw new HubException("NO_ABILITY");
+    }
+
+    // Gasta um item da ficha do jogador (poção e consumível). Sem o item, erro.
+    private static void SpendSheetItem(PlayerState actor, string itemId, List<string> changedAccounts)
+    {
+        var accountId = actor.AccountId ?? throw new HubException("NO_SHEET");
+        var spent = AccountStore.Instance.ChangeItems(accountId, items =>
+        {
+            var item = items.FirstOrDefault(candidate => candidate.Id == itemId);
+            if (item is null || item.Quantity <= 0)
+            {
+                return null;
+            }
+            if (item.Consumes)
+            {
+                item.Quantity--;
+            }
+            return item;
+        });
+        if (spent is null)
+        {
+            throw new HubException("NO_ITEM");
+        }
+        changedAccounts.Add(accountId);
+    }
 
     // Começo do turno de alguém: zera os usos e conta um turno de recarga.
     private static void StartPowerTurn(Fighter fighter)
@@ -39,6 +75,7 @@ public sealed partial class TableHub
         {
             throw new HubException("ABILITY_USED");
         }
+        CheckSilence(fighter, power.Kind);
         // Item do inventário: precisa ter sobrado (poção e consumível gastam um).
         if (fighter is { MasterSide: true } && power.ItemId is { } itemId)
         {
@@ -90,6 +127,11 @@ public sealed partial class TableHub
                 // +1 porque o próximo começo de turno já desconta um.
                 fighter.PowerCooldowns[power.Id] = power.Cooldown + 1;
             }
+        }
+        // Item da ficha do jogador (consumível): gasta um.
+        if (power.ItemId is { } sheetItemId && fighter is not { MasterSide: true } && actor is not null)
+        {
+            SpendSheetItem(actor, sheetItemId, changedAccounts);
         }
         return power;
     }

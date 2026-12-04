@@ -12,9 +12,12 @@ export const STATUS_ICONS = {
   queimando: '🔥', chamaInfernal: '🌋', sangrando: '🩸', hemorragia: '🫀', envenenado: '🧪', corroido: '🦠',
   eletrocutado: '⚡', congelamento: '❄️', necrose: '💀', sobrecarga: '🔮', deterioracao: '🌑', ruptura: '🌀',
   provocar: '😤',
+  atordoado: '💫', cego: '🙈', amedrontado: '😨', lento: '🐌', silenciado: '🤐', enfraquecido: '🥀',
 };
 // Status de dano (os que o mestre aplica na mão e que dá para escolher num ataque comum).
 const STATUS_IDS = Object.keys(STATUS_ICONS).filter((id) => id !== 'provocar');
+// Condições: efeitos sem dano (a descrição aparece nos chips e nos ícones).
+export const CONDITION_IDS = ['atordoado', 'cego', 'amedrontado', 'lento', 'silenciado', 'enfraquecido'];
 const statusList = (ids) => (ids || []).map((id) => `${STATUS_ICONS[id] || ''} ${t(`status.${id}`)}`).join(', ');
 
 // Cartão do resumo do combate (aparece ao encerrar e fica no chat).
@@ -154,6 +157,10 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       part: event.fraction === 0.25 ? ' (¼)' : event.fraction === 0.5 ? ' (½)' : '',
       skill: event.skill ? skillName(event.skill) : t('skill.reflexos'),
     };
+    // Desfazer: diz o que foi desfeito.
+    if (event.type === 'undo') {
+      return t('combat.event.undo', { text: eventText(event.undone) || t('combat.undoLast') });
+    }
     // Cura de um NPC (ou chefe) em outro aliado: diz quem recebeu.
     const key = event.type === 'power' && event.targetId ? 'combat.event.powerOn' : `combat.event.${event.type}`;
     let text = t(key, params);
@@ -227,7 +234,9 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       }
       badge.title = effect.buff ? buffSummary(effect.buff) : effect.by
         ? t('combat.tauntTitle', { name: effect.by, turns: effect.turnsLeft })
-        : t('combat.statusTitle', { name: t(`status.${effect.id}`), stacks: effect.stacks, turns: effect.turnsLeft });
+        : CONDITION_IDS.includes(effect.id)
+          ? `${t(`status.${effect.id}`)}: ${t(`statusInfo.${effect.id}`)} · ${t('combat.turnsLeft', { turns: effect.turnsLeft })}`
+          : t('combat.statusTitle', { name: t(`status.${effect.id}`), stacks: effect.stacks, turns: effect.turnsLeft });
       if (removable) {
         badge.type = 'button';
         badge.title += ` — ${t('combat.statusRemove')}`;
@@ -541,6 +550,10 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
           if (taunter) {
             actions.append(span('attack-hint', t('combat.tauntedHint', { name: taunter.name })));
           }
+          // Condições de quem está na vez (o que muda no turno dele).
+          for (const effect of (current.statuses || []).filter((candidate) => CONDITION_IDS.includes(candidate.id))) {
+            actions.append(span('attack-hint', t('combat.conditionHint', { name: t(`status.${effect.id}`), info: t(`statusInfo.${effect.id}`) })));
+          }
         } else if (masterSide(current) && current.boss && target.isBoss === current.isBoss && !target.down) {
           // NPC (ou chefe) com um aliado escolhido: curas e poções nele.
           text = t('npc.healPick', { target: target.name });
@@ -660,6 +673,9 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     const summary = document.createElement('summary');
     summary.textContent = t('combat.manage');
     details.append(summary);
+    // Tempo da vez e da defesa (vale para a mesa e para este combate).
+    details.append(combatTimesRow(view.turnSeconds ?? 60, view.defenseSeconds ?? 60,
+      (turn, defense) => run('SetCombatTimes', turn, defense)));
     // Automático de cada chefe e NPC (e o aviso, com algum ligado).
     const autoControls = bossControls();
     if (autoControls) {
@@ -750,6 +766,12 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
         ? button(t('combat.resume'), () => run('ResumeCombat'), 'combat-button is-primary')
         : button(t('combat.pause'), () => run('PauseCombat')));
     }
+    // Desfazer a última ação (mostra o que vai ser desfeito).
+    const undo = button(view.undoCount ? t('combat.undoWhat', { what: eventText(view.undoEvent) || t('combat.undoLast') }) : t('combat.undoNone'),
+      () => run('UndoCombat'), 'combat-button combat-undo');
+    undo.disabled = !view.undoCount;
+    undo.prepend(icon('refresh'));
+    controlsRow.prepend(undo);
     controlsRow.append(button(t('combat.end'), () => run('EndCombat'), 'combat-button is-danger'));
     // Aplicar status em qualquer um (o mestre não tem limite de stacks por ação).
     const statusRow = document.createElement('div');
@@ -1072,4 +1094,33 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     },
     refreshSeats: updateSeats,
   };
+}
+
+// Seletores do tempo da vez e da defesa (segundos; 0 = sem limite). Usado no combate e no Escudo.
+export const COMBAT_TIMES = [30, 60, 120, 300, 0];
+export function combatTimeLabel(seconds) {
+  return seconds === 0 ? t('time.unlimited') : seconds < 60 ? t('time.seconds', { count: seconds }) : t('time.minutes', { count: seconds / 60 });
+}
+export function combatTimesRow(turn, defense, onChange) {
+  const row = document.createElement('div');
+  row.className = 'combat-times';
+  const make = (labelKey, value) => {
+    const label = document.createElement('label');
+    label.className = 'combat-time';
+    const text = document.createElement('span');
+    text.textContent = t(labelKey);
+    const select = document.createElement('select');
+    for (const seconds of COMBAT_TIMES) {
+      select.append(new Option(combatTimeLabel(seconds), String(seconds), false, seconds === value));
+    }
+    label.append(text, select);
+    return { label, select };
+  };
+  const turnField = make('time.turn', turn);
+  const defenseField = make('time.defense', defense);
+  const changed = () => onChange(Number(turnField.select.value), Number(defenseField.select.value));
+  turnField.select.addEventListener('change', changed);
+  defenseField.select.addEventListener('change', changed);
+  row.append(turnField.label, defenseField.label);
+  return row;
 }

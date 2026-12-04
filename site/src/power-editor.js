@@ -2,7 +2,7 @@
 // ataques (com status, alvo único ou área, teste de defesa), curas e invocações
 // (summons). Chefes têm também máximo de usos, carga e "só na fase 2".
 import { t } from './i18n.js';
-import { STATUS_ICONS } from './combat.js';
+import { STATUS_ICONS, CONDITION_IDS } from './combat.js';
 import { SKILLS, sheetLabel } from './sheet.js';
 import { icon, statusIcon, POWER_KIND_ICONS } from './icons.js';
 
@@ -75,6 +75,9 @@ export function statusChips(ids, selected, onChange) {
   for (const id of ids) {
     const chip = el('button', { type: 'button', class: 'status-chip', 'data-status': id, 'aria-pressed': String(chosen.has(id)) },
       statusIcon(id), el('span', { text: t(`status.${id}`) }));
+    if (CONDITION_IDS.includes(id)) {
+      chip.title = t(`statusInfo.`);
+    }
     chip.addEventListener('click', () => {
       if (chosen.has(id)) {
         chosen.delete(id);
@@ -247,4 +250,54 @@ function summonEditor(power, { onChange, redraw, select, field, number, text }) 
   });
   box.append(el('span', { class: 'field-label', text: t('summon.abilities') }), list, add);
   return box;
+}
+
+// Itens com quantidade (ficha do jogador): poção (vida ou EA), arma, consumível e outro.
+const ITEM_KINDS = ['potion', 'weapon', 'consumable', 'other'];
+const ITEM_KIND_ICONS = { potion: 'potion', weapon: 'sword', consumable: 'bomb', other: 'scroll' };
+export function newItem() {
+  return { id: crypto.randomUUID().replaceAll('-', ''), name: '', category: 'potion', notation: '', quantity: 1, recoverStat: 'hp', damageType: 'physical' };
+}
+export function itemsEditor(items, { onChange = () => {}, max = 40 } = {}) {
+  const box = el('div', { class: 'inventory-list sheet-items' });
+  const select = (options, value, label, change) => {
+    const element = el('select', { 'aria-label': label }, ...options.map(([id, text]) => el('option', { value: id, text, selected: id === value })));
+    element.addEventListener('change', () => change(element.value));
+    return element;
+  };
+  const draw = () => {
+    box.replaceChildren(...items.map((item, index) => {
+      const name = el('input', { type: 'text', maxLength: 30, value: item.name || '', placeholder: t('item.name'), 'aria-label': t('item.name') });
+      name.addEventListener('input', () => { item.name = name.value; onChange(); });
+      const kind = select(ITEM_KINDS.map((id) => [id, t(`item.cat.${id}`)]), item.category || 'potion', t('item.category'), (value) => {
+        item.category = value;
+        onChange();
+        draw();
+      });
+      const notation = el('input', { type: 'text', maxLength: 40, value: item.notation || '', spellcheck: false, hidden: item.category === 'other',
+        placeholder: item.category === 'potion' ? '2d8+2' : '1d8+3', 'aria-label': t(item.category === 'potion' ? 'item.recoverDice' : 'item.damageDice') });
+      notation.addEventListener('input', () => { item.notation = notation.value.replace(/\s+/g, ''); onChange(); });
+      const extra = item.category === 'potion'
+        ? select([['hp', t('stat.hp')], ['ea', t('stat.ea')]], item.recoverStat || 'hp', t('item.restores'), (value) => { item.recoverStat = value; onChange(); })
+        : select(['physical', 'magic', 'pierce'].map((id) => [id, t(`kind.${id}`)]), item.damageType || 'physical', t('boss.weaponType'), (value) => { item.damageType = value; onChange(); });
+      extra.hidden = item.category === 'other';
+      const quantity = el('input', { type: 'number', min: 0, max: 99, value: String(item.quantity ?? 1), 'aria-label': t('item.quantity'), title: t('item.quantity') });
+      quantity.addEventListener('input', () => { item.quantity = Math.min(99, Math.max(0, Number.parseInt(quantity.value, 10) || 0)); onChange(); });
+      const remove = el('button', { class: 'text-button', type: 'button', text: '×', 'aria-label': t('sheet.removeItem') });
+      remove.addEventListener('click', () => { items.splice(index, 1); onChange(); draw(); });
+      return el('div', { class: 'inventory-item', 'data-kind': item.category },
+        el('span', { class: 'power-kind-icon', 'aria-hidden': 'true' }, icon(ITEM_KIND_ICONS[item.category] || 'scroll')),
+        kind, name, notation, extra, el('label', { class: 'inventory-qty' }, el('span', { text: '×' }), quantity), remove);
+    }));
+  };
+  draw();
+  const add = el('button', { class: 'room-button', type: 'button', text: t('item.add') });
+  add.addEventListener('click', () => {
+    if (items.length < max) {
+      items.push(newItem());
+      onChange();
+      draw();
+    }
+  });
+  return { element: el('div', { class: 'items-editor' }, box, add), redraw: draw };
 }

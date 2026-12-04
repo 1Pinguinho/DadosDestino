@@ -39,6 +39,8 @@ public sealed partial class TableHub
             throw new HubException("COMBAT_ACTIVE");
         }
         var combat = new CombatState();
+        combat.TurnSeconds = room.TurnSeconds;
+        combat.DefenseSeconds = room.DefenseSeconds;
         foreach (var player in room.Players.Values.Where(player => !player.IsSpectator && !player.IsMaster).OrderBy(player => player.JoinedAtUtc))
         {
             if (player.AccountId is not null && AccountStore.Instance.Status(player.AccountId) is not null)
@@ -46,6 +48,7 @@ public sealed partial class TableHub
                 combat.Fighters.Add(new Fighter { Id = Guid.NewGuid().ToString("N")[..12], PlayerId = player.Id });
             }
         }
+        room.Undo.Clear();
         room.Combat = combat;
         combat.LastEvent = new CombatEvent("start", null, null, null);
         if (room.ArmedPresetId is { } presetId)
@@ -232,7 +235,7 @@ public sealed partial class TableHub
             throw new HubException("TAUNTED");
         }
         combat.TargetId = target.Id;
-        combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+        combat.StepEndsUtc = combat.TurnDeadline();
     });
 
     // Marca ou desmarca um alvo para uma habilidade em área de vários alvos.
@@ -251,7 +254,7 @@ public sealed partial class TableHub
         {
             combat.ChosenTargets.Add(target.Id);
         }
-        combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+        combat.StepEndsUtc = combat.TurnDeadline();
     });
 
     // Quem provocou o lutador (se ainda puder ser alvo).
@@ -366,6 +369,10 @@ public sealed partial class TableHub
                 // ou a arma do chefe).
                 var type = DamageTypes.Contains(roll.DamageType) ? roll.DamageType! : "physical";
                 var statusIds = Power.CleanStatuses(new[] { roll.StatusId }).Where(id => id != Power.Taunt).ToList();
+                if (roll.AbilityId is null)
+                {
+                    CheckSilence(current, type);
+                }
                 Power? power = null;
                 if (roll.AbilityId is not null && !weapon && current.MasterSide && current.ChargingPowerId == roll.AbilityId && preview is not null)
                 {
@@ -499,7 +506,7 @@ public sealed partial class TableHub
                     throw new HubException("POTION_USED");
                 }
                 current.PotionUsed = true;
-                combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+                combat.StepEndsUtc = combat.TurnDeadline();
                 return true;
             }
         }
@@ -618,13 +625,26 @@ public sealed partial class TableHub
                 fighter.Helped = false;
                 continue;
             }
+            // Atordoado: perde esta vez (os status contam o turno normalmente).
+            if (room is not null && HasCondition(fighter, "atordoado"))
+            {
+                TickStatuses(room, combat, fighter);
+                TickBuffs(fighter);
+                combat.LastEvent = new CombatEvent("stunned", null, fighter.Id, null);
+                continue;
+            }
             fighter.PotionUsed = false;
             StartPowerTurn(fighter);
             fighter.ActionsLeft = Math.Max(1, fighter.Actions) + ExtraActions(fighter);
-            combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+            // Lento: só 1 ação por turno.
+            if (HasCondition(fighter, "lento"))
+            {
+                fighter.ActionsLeft = 1;
+            }
+            combat.StepEndsUtc = combat.TurnDeadline();
             return;
         }
-        combat.StepEndsUtc = DateTime.UtcNow + TurnTime;
+        combat.StepEndsUtc = combat.TurnDeadline();
     }
 
     private static async Task CombatTick()
@@ -665,8 +685,10 @@ public sealed partial class TableHub
                     }
                 }
                 // Chefes automáticos jogam sozinhos (com um respiro entre os passos).
+                var snapshot = TakeSnapshot(room);
                 if (AutoStep(room, combat, now))
                 {
+                    CommitSnapshot(room, snapshot);
                     updates.Add((code, CombatViews(room)));
                     changed.AddRange(combat.ChangedAccounts);
                     combat.ChangedAccounts.Clear();
@@ -677,6 +699,7 @@ public sealed partial class TableHub
                     continue;
                 }
                 var current = combat.Current;
+                snapshot = TakeSnapshot(room);
                 if (combat.Step == "reflex" && current is not null && combat.TargetId is not null)
                 {
                     // O alvo não reagiu a tempo: o ataque entra.
@@ -698,6 +721,7 @@ public sealed partial class TableHub
                     combat.LastEvent = new CombatEvent("timeout", current?.Id, null, null);
                     Advance(combat, room);
                 }
+                CommitSnapshot(room, snapshot);
                 updates.Add((code, CombatViews(room)));
                 changed.AddRange(combat.ChangedAccounts);
                 combat.ChangedAccounts.Clear();
@@ -794,14 +818,25 @@ public sealed partial class TableHub
         // Rolagens que o servidor fez pelo chefe automático: vão antes, para os dados
         // aparecerem na mesa do chefe junto com o que aconteceu.
         SharedRoll[] pending;
+        ChestView? chest = null;
         lock (RoomsLock)
         {
             pending = Rooms.TryGetValue(code, out var room) ? room.PendingRolls.ToArray() : Array.Empty<SharedRoll>();
             room?.PendingRolls.Clear();
+            // Loot que caiu nesta ação: o baú vai junto.
+            if (room is { ChestDirty: true })
+            {
+                room.ChestDirty = false;
+                chest = ChestOf(room);
+            }
         }
         foreach (var roll in pending)
         {
             await clients.Group(code).SendAsync("ReceiveRoll", roll);
+        }
+        if (chest is not null)
+        {
+            await clients.Group(code).SendAsync("ChestUpdated", chest);
         }
         if (views.MasterConnection is { } master)
         {
@@ -872,7 +907,7 @@ public sealed partial class TableHub
             combat.Step,
             combat.TargetId,
             combat.AttackTotal,
-            combat.Phase == "turns"
+            combat.Phase == "turns" && combat.StepEndsUtc < CombatState.Never.AddYears(-1)
                 ? new DateTimeOffset(combat.Paused ? DateTime.UtcNow + (combat.PausedRemaining ?? TimeSpan.Zero) : combat.StepEndsUtc).ToUnixTimeMilliseconds()
                 : 0,
             fighters,
@@ -890,7 +925,11 @@ public sealed partial class TableHub
             combat.ChosenTargets.ToArray(),
             combat.Log.ToArray(),
             new Dictionary<string, string>(combat.Names),
-            combat.AutoEndUtc is { } autoEnd ? new DateTimeOffset(autoEnd).ToUnixTimeMilliseconds() : 0);
+            combat.AutoEndUtc is { } autoEnd ? new DateTimeOffset(autoEnd).ToUnixTimeMilliseconds() : 0,
+            combat.TurnSeconds,
+            combat.DefenseSeconds,
+            forMaster ? room.Undo.LastOrDefault()?.Event : null,
+            forMaster ? room.Undo.Count : 0);
     }
 
     private async Task MasterCombat(Action<RoomState, CombatState?> change)
@@ -909,7 +948,9 @@ public sealed partial class TableHub
             {
                 throw new HubException("MASTER_ONLY");
             }
+            var snapshot = TakeSnapshot(room);
             change(room, room.Combat);
+            CommitSnapshot(room, snapshot);
             room.LastActivityUtc = DateTime.UtcNow;
             views = CombatViews(room);
             changed = room.Combat?.ChangedAccounts.ToArray() ?? Array.Empty<string>();
@@ -944,7 +985,9 @@ public sealed partial class TableHub
             {
                 throw new HubException("NOT_YOUR_TURN");
             }
+            var snapshot = TakeSnapshot(room);
             change(room, combat, current, actor);
+            CommitSnapshot(room, snapshot);
             views = CombatViews(room);
             changed = combat.ChangedAccounts.ToArray();
             combat.ChangedAccounts.Clear();
@@ -984,10 +1027,10 @@ public sealed partial class TableHub
                 }
             }
         }
-        public List<LogEntry> Log { get; } = new();
+        public List<LogEntry> Log { get; private set; } = new();
         // Nome de todo mundo que já passou pelo combate (o registro cita summons que já sumiram).
-        public Dictionary<string, string> Names { get; } = new(StringComparer.Ordinal);
-        public List<StatusTick> LastTicks { get; } = new();
+        public Dictionary<string, string> Names { get; private set; } = new(StringComparer.Ordinal);
+        public List<StatusTick> LastTicks { get; private set; } = new();
         // Quem acertou já aplicou o status desta ação.
         public bool StatusApplied { get; set; }
         // Ataque em andamento: tipo, crítico (20 natural), status que entram junto com o dano,
@@ -1004,16 +1047,39 @@ public sealed partial class TableHub
         // Ataque com a arma do chefe: dano fixo, sem rolagem.
         public int? FixedDamage { get; set; }
         // Ataque em área: cada alvo e quanto do dano leva (null = ainda não rolou a defesa).
-        public List<AreaTarget> AreaTargets { get; } = new();
+        public List<AreaTarget> AreaTargets { get; private set; } = new();
         // Alvos marcados para uma habilidade de área de vários alvos (antes de rolar).
-        public List<string> ChosenTargets { get; } = new();
+        public List<string> ChosenTargets { get; private set; } = new();
         // Chefe automático: quando ele faz o próximo passo (dá tempo de todos acompanharem).
         public DateTime AutoNextUtc { get; set; }
+        // Tempo da vez e da defesa (segundos; 0 = sem limite), vindos da mesa.
+        public int TurnSeconds { get; set; } = 60;
+        public int DefenseSeconds { get; set; } = 60;
+        public static readonly DateTime Never = new(9000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        public DateTime TurnDeadline() => TurnSeconds <= 0 ? Never : DateTime.UtcNow.AddSeconds(TurnSeconds);
+        public DateTime DefenseDeadline() => DefenseSeconds <= 0 ? Never : DateTime.UtcNow.AddSeconds(DefenseSeconds);
+        // Contra-ataque: até 30 s (ou menos, se a defesa tiver menos tempo).
+        public DateTime ReactionDeadline() => DefenseSeconds <= 0 ? Never : DateTime.UtcNow.AddSeconds(Math.Min(30, DefenseSeconds));
         // Todos os inimigos caíram: quando o combate termina sozinho.
         public DateTime? AutoEndUtc { get; set; }
-        public HashSet<string> ChangedAccounts { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> ChangedAccounts { get; private set; } = new(StringComparer.Ordinal);
         public Fighter? Current => TurnIndex >= 0 && TurnIndex < Fighters.Count ? Fighters[TurnIndex] : null;
         public bool IsArea => AreaTargets.Count > 0;
+
+        // Cópia completa para o "Desfazer" (os lutadores e as listas também são copiados).
+        public CombatState Clone()
+        {
+            var copy = (CombatState)MemberwiseClone();
+            copy.Fighters = Fighters.Select(fighter => fighter.Clone()).ToList();
+            copy.Log = Log.ToList();
+            copy.Names = new Dictionary<string, string>(Names, StringComparer.Ordinal);
+            copy.LastTicks = LastTicks.ToList();
+            copy.PendingStatusIds = PendingStatusIds.ToList();
+            copy.AreaTargets = AreaTargets.Select(area => new AreaTarget { Id = area.Id, Fraction = area.Fraction, Defense = area.Defense, Damage = area.Damage }).ToList();
+            copy.ChosenTargets = ChosenTargets.ToList();
+            copy.ChangedAccounts = new HashSet<string>(StringComparer.Ordinal);
+            return copy;
+        }
 
         // O mesmo evento atualizado (ex.: dano e depois o status) troca a última linha.
         private void AddLog(CombatEvent value)
@@ -1078,9 +1144,12 @@ public sealed partial class TableHub
         public string Category { get; set; } = "boss";
         // Inventário: quanto tinha (do modelo) e quanto já gastou de cada item.
         public Dictionary<string, int> ItemStock { get; set; } = new(StringComparer.Ordinal);
-        public Dictionary<string, int> ItemsUsed { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, int> ItemsUsed { get; private set; } = new(StringComparer.Ordinal);
         // Buffs ativos (bônus de perícia, dano e ações a mais, por alguns turnos).
-        public List<ActiveBuff> Buffs { get; } = new();
+        public List<ActiveBuff> Buffs { get; private set; } = new();
+        // Inventário do modelo (o que sobrar cai no baú quando ele é derrotado).
+        public List<InventoryItem> Inventory { get; set; } = new();
+        public bool LootDropped { get; set; }
         public int ItemsLeft(string itemId) => Math.Max(0, ItemStock.GetValueOrDefault(itemId) - ItemsUsed.GetValueOrDefault(itemId));
         // Summon: de quem é (lutador e, se for de jogador, o jogador), tipo, rodadas que
         // faltam (Invocação), rodada em que nasceu (só ataca a partir da próxima), bônus de
@@ -1123,10 +1192,10 @@ public sealed partial class TableHub
         public string? TauntedById { get; set; }
         public int TauntTurnsLeft { get; set; }
         // Dano que cada um causou nele (modo "focar quem causou mais dano").
-        public Dictionary<string, int> DamageFrom { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, int> DamageFrom { get; private set; } = new(StringComparer.Ordinal);
         public Dictionary<string, int> Skills { get; set; } = new(StringComparer.Ordinal);
         public List<Power> Powers { get; set; } = new();
-        public Dictionary<string, int> PowerTotalUses { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, int> PowerTotalUses { get; private set; } = new(StringComparer.Ordinal);
         public bool Auto { get; set; }
         public string Targeting { get; set; } = "random";
         public bool PotionUsed { get; set; }
@@ -1136,11 +1205,41 @@ public sealed partial class TableHub
         // Caído: perde uma chance na vez dele se ninguém tentou salvar desde a vez anterior.
         public bool Helped { get; set; }
         public bool PenaltyArmed { get; set; }
-        public List<StatusEffect> Statuses { get; } = new();
-        public FighterStats Stats { get; } = new();
+        public List<StatusEffect> Statuses { get; private set; } = new();
+        public FighterStats Stats { get; private set; } = new();
         // Habilidades: usos neste turno e turnos de recarga que faltam.
-        public Dictionary<string, int> PowerUses { get; } = new(StringComparer.Ordinal);
-        public Dictionary<string, int> PowerCooldowns { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, int> PowerUses { get; private set; } = new(StringComparer.Ordinal);
+        public Dictionary<string, int> PowerCooldowns { get; private set; } = new(StringComparer.Ordinal);
+
+        // Cópia completa para o "Desfazer". O que só é trocado inteiro (perícias,
+        // habilidades, modelo) pode ser compartilhado; o que muda no combate é copiado.
+        public Fighter Clone()
+        {
+            var copy = (Fighter)MemberwiseClone();
+            copy.ItemStock = new Dictionary<string, int>(ItemStock, StringComparer.Ordinal);
+            copy.ItemsUsed = new Dictionary<string, int>(ItemsUsed, StringComparer.Ordinal);
+            copy.Buffs = Buffs.Select(buff => new ActiveBuff
+            {
+                PowerId = buff.PowerId, Name = buff.Name, Skill = buff.Skill, Bonus = buff.Bonus, Damage = buff.Damage,
+                Actions = buff.Actions, TurnsLeft = buff.TurnsLeft, Fresh = buff.Fresh,
+            }).ToList();
+            copy.DamageFrom = new Dictionary<string, int>(DamageFrom, StringComparer.Ordinal);
+            copy.PowerTotalUses = new Dictionary<string, int>(PowerTotalUses, StringComparer.Ordinal);
+            copy.Statuses = Statuses.Select(effect => new StatusEffect { Id = effect.Id, Stacks = effect.Stacks, TurnsLeft = effect.TurnsLeft, SourceId = effect.SourceId }).ToList();
+            copy.Stats = new FighterStats
+            {
+                Dealt = Stats.Dealt, Taken = Stats.Taken, Hits = Stats.Hits, Misses = Stats.Misses, Crits = Stats.Crits,
+                Fumbles = Stats.Fumbles, Downs = Stats.Downs, Rescues = Stats.Rescues,
+            };
+            copy.PowerUses = new Dictionary<string, int>(PowerUses, StringComparer.Ordinal);
+            copy.PowerCooldowns = new Dictionary<string, int>(PowerCooldowns, StringComparer.Ordinal);
+            copy.Skills = new Dictionary<string, int>(Skills, StringComparer.Ordinal);
+            copy.Immunities = new HashSet<string>(Immunities, StringComparer.Ordinal);
+            copy.Powers = Powers.ToList();
+            copy.WeaponStatusIds = WeaponStatusIds.ToList();
+            copy.SummonAbilities = SummonAbilities.ToList();
+            return copy;
+        }
     }
 }
 
@@ -1164,6 +1263,8 @@ public sealed record CombatEvent(string Type, string? ActorId, string? TargetId,
     public IReadOnlyList<string>? ImmuneIds { get; init; }
     // Área: quanto do dano o alvo levou (1, 0,5 ou 0,25).
     public double? Fraction { get; init; }
+    // Desfazer: o que foi desfeito.
+    public CombatEvent? Undone { get; init; }
 }
 
 // Uma linha do registro do combate.
@@ -1183,4 +1284,4 @@ public sealed record CombatView(string Phase, bool Paused, int Round, string? Cu
     long Deadline, IReadOnlyList<FighterView> Fighters, CombatEvent? LastEvent, IReadOnlyList<StatusTick> Ticks, bool StatusApplied,
     string AttackType, bool Critical, IReadOnlyList<string> PendingStatusIds, string? AbilityName, string? AbilityNotation, string? CounterId, string? DefenseSkill,
     IReadOnlyList<AreaTargetView> AreaTargets, IReadOnlyList<string> ChosenTargets, IReadOnlyList<LogEntry> Log,
-    IReadOnlyDictionary<string, string> Names, long AutoEndAt);
+    IReadOnlyDictionary<string, string> Names, long AutoEndAt, int TurnSeconds, int DefenseSeconds, CombatEvent? UndoEvent, int UndoCount);

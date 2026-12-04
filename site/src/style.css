@@ -1467,3 +1467,51 @@ html.reduce-motion .seat-weather { display: none; }
 .attack-planner .status-chips { flex: 1 1 100%; }
 .status-chips.is-choice .status-chip:not([data-status])[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
 .combat-button .status-icon { width: 13px; height: 13px; margin-right: 2px; vertical-align: -2px; }
+/* Tempo da vez e da defesa (combate e Escudo). */
+.combat-times { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.combat-time { display: flex; flex-direction: column; gap: 4px; flex: 1 1 130px; color: var(--muted); font: 8px var(--mono); letter-spacing: .6px; }
+.combat-time select { height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--field); color: var(--ink); font: 11px var(--mono); }
+.combat-master > .combat-times { margin: 8px 0; }
+[data-status='atordoado'] { --status-color: #f0d264; }
+[data-status='cego'] { --status-color: #9aa3b5; }
+[data-status='amedrontado'] { --status-color: #d58cf0; }
+[data-status='lento'] { --status-color: #8fb8a0; }
+[data-status='silenciado'] { --status-color: #7fa6d6; }
+[data-status='enfraquecido'] { --status-color: #c9926a; }
+.combat-undo { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combat-undo .icon { width: 13px; height: 13px; flex: none; }
+.combat-undo:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Baú de loot (em cima das mesas) e aviso de item recebido. */
+.chest-box { margin: 0 0 14px; }
+.chest-box[hidden] { display: none; }
+.chest-card { border: 1px solid color-mix(in srgb, #f0b464 40%, var(--line)); border-left: 3px solid #f0b464; border-radius: 6px; background: color-mix(in srgb, #f0b464 5%, var(--surface)); }
+.chest-card > summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; cursor: pointer; list-style: none; }
+.chest-card > summary::-webkit-details-marker { display: none; }
+.chest-title { display: inline-flex; align-items: center; gap: 8px; }
+.chest-title .icon { width: 16px; height: 16px; color: #f0b464; }
+.chest-title strong { font: 500 15px var(--serif); }
+.chest-title small { color: var(--muted); font: 10px var(--mono); }
+.badge-ok { border-color: color-mix(in srgb, var(--ok) 55%, transparent); color: var(--ok); }
+.chest-list { display: grid; gap: 6px; margin: 0; padding: 0 14px 10px; list-style: none; }
+.chest-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-2); }
+.chest-item .power-kind-icon { color: #f0b464; }
+.chest-item[data-kind='potion'] .power-kind-icon { color: #64c88c; }
+.chest-item-info { display: flex; flex: 1 1 160px; flex-direction: column; gap: 2px; min-width: 0; }
+.chest-item-info strong { font: 500 13px var(--serif); }
+.chest-item-info small { color: var(--muted); font: 10px var(--mono); }
+.chest-item-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chest-item-actions select, .chest-item-actions input, .chest-add input, .chest-add select { height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--field); color: var(--ink); font: 11px var(--mono); }
+.chest-item-actions input[type='number'] { width: 62px; }
+.chest-tools { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 14px 12px; }
+.chest-add { margin: 0 14px 10px; grid-template-columns: 120px minmax(0, 1fr) 96px 110px 64px auto auto; }
+.chest-card > .field-hint, .chest-activity { margin: 0; padding: 0 14px 10px; }
+.item-toast { position: fixed; z-index: 60; right: 20px; bottom: 20px; display: flex; align-items: center; gap: 8px; padding: 10px 14px; border: 1px solid color-mix(in srgb, #f0b464 55%, var(--line)); border-radius: 6px; background: var(--surface); color: var(--ink); font: 13px var(--serif); box-shadow: 0 14px 40px color-mix(in srgb, var(--shadow) 55%, transparent); opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity .2s, transform .2s; }
+.item-toast.is-visible { opacity: 1; transform: none; }
+.item-toast .icon { width: 16px; height: 16px; color: #f0b464; }
+.items-label { flex: 1 1 100%; margin: 6px 0 0; }
+.items-editor { display: grid; gap: 8px; }
+.sheet-items .inventory-item { grid-template-columns: 30px 120px minmax(0, 1fr) 96px 110px auto auto; }
+@media (max-width: 640px) {
+  .chest-add, .sheet-items .inventory-item { grid-template-columns: 1fr 1fr; }
+}

@@ -79,6 +79,10 @@ public sealed class Sheet
     public List<QuickRoll> QuickRolls { get; set; } = new();
     // Habilidades prontas (ataques, magias e curas). O servidor confere EA, usos e recarga.
     public List<Power> Powers { get; set; } = new();
+    // Itens (poção, arma, consumível, outro) com quantidade. ItemsRev sobe quando o servidor
+    // mexe nos itens (usou no combate, recebeu do baú): um salvamento antigo não desfaz isso.
+    public List<InventoryItem> Items { get; set; } = new();
+    public int ItemsRev { get; set; }
 
     public int AttributeValue(string id) => Attributes.TryGetValue(id, out var value) ? value.Value : 0;
 
@@ -152,6 +156,10 @@ public sealed class Sheet
             Notation = Clean(roll.Notation, 60),
             Kind = QuickRollKinds.Contains(roll.Kind) ? roll.Kind : "test",
         }).Where(roll => roll.Name.Length > 0 && roll.Notation.Length > 0).ToList();
+        Items = (Items ?? new()).Where(item => item is not null).Take(InventoryItem.MaxSheetItems)
+            .Select(item => item.Normalized()).Where(item => item.Name.Length > 0)
+            .GroupBy(item => item.Id).Select(group => group.First()).ToList();
+        ItemsRev = Math.Max(0, ItemsRev);
         var powerIds = new HashSet<string>(StringComparer.Ordinal);
         Powers = (Powers ?? new()).Where(power => power is not null).Take(Power.MaxPowers)
             .Select(power => power.Normalized())
@@ -229,7 +237,9 @@ public sealed class Power
     };
     // Status que dá para colocar numa habilidade (os de dano e o Provocar).
     public const string Taunt = "provocar";
-    public static readonly string[] EffectIds = DamageStatusIds.Append(Taunt).ToArray();
+    // Condições: efeitos sem dano (regras no combate).
+    public static readonly string[] ConditionIds = { "atordoado", "cego", "amedrontado", "lento", "silenciado", "enfraquecido" };
+    public static readonly string[] EffectIds = DamageStatusIds.Concat(ConditionIds).Append(Taunt).ToArray();
 
     // Lista de status limpa (só ids válidos, sem repetir).
     public static List<string> CleanStatuses(IEnumerable<string?>? ids) =>

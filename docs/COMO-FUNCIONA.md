@@ -25,6 +25,7 @@ DadosDestino/
 │   │   ├── ambient.js         trilha ambiente (sons gerados na hora)
 │   │   ├── power-editor.js    editor de habilidades (ficha e Escudo): status, área, summons, buffs
 │   │   ├── icons.js           ícones próprios (sprite SVG do index.html)
+│   │   ├── chest.js           baú de loot: dar, liberar e pegar itens
 │   │   ├── seatlook.js        visual da mesa: superfície, moldura, brasão, efeito e cores
 │   │   ├── sound.js           som dos dados (gerado na hora, sem arquivos de áudio)
 │   │   ├── titlebar.js        barra de título do app, na cor do tema
@@ -117,7 +118,9 @@ padrão, menos o idioma e os atalhos.
   chefes, inimigos e NPCs prontos com inventário (em `dados/contas/<id>/chefes.json`), combates
   prontos (em `dados/contas/<id>/combates.json`; o armado fica no arquivo da mesa) e notas
   secretas (no arquivo da mesa salva). NPCs, inventário e combate pronto ficam em
-  `Server/TableHub.Npcs.cs`; buffs em `Server/TableHub.Buffs.cs`.
+  `Server/TableHub.Npcs.cs`; buffs em `Server/TableHub.Buffs.cs`. Condições em `Server/TableHub.Conditions.cs`,
+  desfazer em `Server/TableHub.Undo.cs` e o baú de loot em `Server/TableHub.Chest.cs` (o baú fica no
+  arquivo da mesa; os itens do jogador ficam na ficha, em `fichas.json`).
 - **Combate:** o mestre inicia na mesa (**Iniciar combate**). A faixa de combate mostra a rodada,
   a ordem e o que fazer agora. Na sua vez, a próxima rolagem conta como o passo do combate
   (iniciativa, ataque, Reflexos ou Medicina); o tipo escolhido no rolador (dano, poção) tem

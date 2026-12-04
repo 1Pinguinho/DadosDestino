@@ -4,13 +4,13 @@
 // mudam pela mesa (poções, magias e, em combate, dano).
 import { t } from './i18n.js';
 import { api, currentAccount, onAccountChange } from './account.js';
-import { newPower, powerCard, powerStatuses } from './power-editor.js';
+import { newPower, powerCard, powerStatuses, itemsEditor } from './power-editor.js';
 import { icon } from './icons.js';
 
 // Ícone de cada seção da ficha.
 const FOLD_ICONS = {
   'power.title': 'spark', 'sheet.skills': 'sword', 'sheet.resistances': 'ally', 'sheet.basics': 'bolt',
-  'sheet.listsTitle': 'potion', 'sheet.quickRolls': 'flag',
+  'sheet.listsTitle': 'scroll', 'sheet.items': 'potion', 'sheet.quickRolls': 'flag',
 };
 
 export { powerStatuses };
@@ -86,6 +86,7 @@ export function initSheet() {
   const listeners = new Set();
   let documentState = null; // { version, activeId, sheets }
   let loading = false;
+  let itemsBox = null; // editor dos itens da ficha aberta
   let saveTimer = 0;
   let saving = false;
   let pendingSave = false;
@@ -171,6 +172,10 @@ export function initSheet() {
             if (sheet[stat] && server[stat]) {
               sheet[stat].current = server[stat].current;
             }
+          }
+          // O servidor mexeu nos itens (combate, baú) depois do que esta ficha viu: valem os dele.
+          if (server.itemsRev !== sheet.itemsRev) {
+            adoptItems(sheet, server);
           }
         }
       }
@@ -546,6 +551,10 @@ export function initSheet() {
       });
       lists.append(el('div', { class: 'sheet-list' }, labelNode(sheet, `sheet.list.${key}`, 'strong'), items, input));
     }
+    // Itens: usados no combate (poção cura, arma e consumível atacam); o loot do baú cai aqui.
+    sheet.items ||= [];
+    itemsBox = itemsEditor(sheet.items, { onChange: scheduleSave });
+    view.append(fold('sheet.items', true, el('p', { class: 'field-hint', text: t('sheet.itemsHint') }), itemsBox.element));
     view.append(fold('sheet.listsTitle', false, lists));
 
     // Rolagens rápidas: aparecem no rolador (a ficha só guarda).
@@ -616,6 +625,42 @@ export function initSheet() {
     }
   }
 
+  // Itens que o servidor mudou (usou uma poção, recebeu do baú): troca na ficha aberta.
+  function adoptItems(sheet, server) {
+    sheet.items ||= [];
+    sheet.items.splice(0, sheet.items.length, ...(server.items || []));
+    sheet.itemsRev = server.itemsRev || 0;
+    if (active() === sheet) {
+      itemsBox?.redraw();
+    }
+    emit();
+  }
+
+  let itemsSync = null;
+  async function syncItems() {
+    if (itemsSync) {
+      return itemsSync;
+    }
+    itemsSync = (async () => {
+      try {
+        const fresh = await api('/api/account/sheets');
+        for (const server of fresh.sheets || []) {
+          const sheet = documentState?.sheets.find((candidate) => candidate.id === server.id);
+          if (sheet && server.itemsRev !== sheet.itemsRev) {
+            adoptItems(sheet, server);
+          }
+        }
+      } catch {
+        // Sem conexão: tenta na próxima atualização da mesa.
+      }
+    })();
+    try {
+      await itemsSync;
+    } finally {
+      itemsSync = null;
+    }
+  }
+
   // A mesa avisa quando HP/EA mudaram (poção, magia, dano): atualiza a ficha aberta.
   window.addEventListener('room-state', (event) => {
     const room = event.detail || {};
@@ -629,6 +674,9 @@ export function initSheet() {
       sheet.ea.current = status.ea;
       refreshComputed();
       emit();
+    }
+    if (status && sheet && status.sheetId === sheet.id && (status.itemsRev || 0) !== (sheet.itemsRev || 0)) {
+      syncItems();
     }
   });
 

@@ -10,7 +10,8 @@ namespace RolagemRpg;
 public sealed partial class TableHub
 {
     // Status ignoram qualquer resistência (física, mágica e perfuração), sempre.
-    private sealed record StatusRule(string Id, int BaseCount, int BaseSides, int IncCount, int IncSides, int Max, int Duration);
+    // Condition: efeito sem dano (atordoado, cego...), com regra própria no combate.
+    private sealed record StatusRule(string Id, int BaseCount, int BaseSides, int IncCount, int IncSides, int Max, int Duration, bool Condition = false);
 
     private static readonly StatusRule[] StatusRules =
     {
@@ -26,6 +27,13 @@ public sealed partial class TableHub
         new("sobrecarga", 1, 6, 1, 6, 5, 2),
         new("deterioracao", 1, 10, 1, 4, 4, 3),
         new("ruptura", 1, 8, 1, 6, 3, 2),
+        // Condições (sem dano): duração em turnos de quem recebe.
+        new("atordoado", 0, 0, 0, 0, 1, 1, true),
+        new("cego", 0, 0, 0, 0, 1, 2, true),
+        new("amedrontado", 0, 0, 0, 0, 1, 2, true),
+        new("lento", 0, 0, 0, 0, 1, 2, true),
+        new("silenciado", 0, 0, 0, 0, 1, 2, true),
+        new("enfraquecido", 0, 0, 0, 0, 1, 2, true),
     };
 
     private static int Roll(int count, int sides)
@@ -118,6 +126,15 @@ public sealed partial class TableHub
         foreach (var effect in fighter.Statuses.ToArray())
         {
             var rule = StatusRules.First(candidate => candidate.Id == effect.Id);
+            if (rule.Condition)
+            {
+                // Condição: só conta a duração.
+                if (--effect.TurnsLeft <= 0)
+                {
+                    fighter.Statuses.Remove(effect);
+                }
+                continue;
+            }
             var damage = Roll(rule.BaseCount, rule.BaseSides);
             for (var stack = 1; stack < effect.Stacks; stack++)
             {
@@ -150,6 +167,7 @@ public sealed partial class TableHub
         if (before > 0 && after <= 0)
         {
             target.Stats.Downs++;
+            DropLoot(room, target);
             target.PenaltyArmed = false;
             target.Helped = false;
         }
@@ -217,6 +235,7 @@ public sealed partial class TableHub
                 room.Chat.RemoveAt(0);
             }
         }
+        room.Undo.Clear();
         room.Combat = null;
         room.LastActivityUtc = DateTime.UtcNow;
         return message;
@@ -242,7 +261,9 @@ public sealed partial class TableHub
                 throw new HubException("NOT_IN_ROOM");
             }
             var combat = room.Combat ?? throw new HubException("NO_COMBAT");
+            var snapshot = TakeSnapshot(room);
             change(room, combat, actor);
+            CommitSnapshot(room, snapshot);
             views = CombatViews(room);
             changed = combat.ChangedAccounts.ToArray();
             combat.ChangedAccounts.Clear();

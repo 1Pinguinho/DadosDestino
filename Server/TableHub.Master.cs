@@ -158,4 +158,44 @@ public sealed partial class TableHub
     {
         public BlindRequestView View(string id) => new(id, Label, SkillId, Notation, PlayerSees);
     }
+    // ---------- tempo da vez e da defesa ----------
+
+    // Opções de tempo (segundos; 0 = sem limite).
+    private static readonly int[] CombatTimes = { 0, 30, 60, 120, 300 };
+
+    public CombatTimesView GetCombatTimes()
+    {
+        var (code, playerId) = CurrentSeat();
+        lock (RoomsLock)
+        {
+            var (room, _) = RequireMaster(code, playerId);
+            return new CombatTimesView(room.TurnSeconds, room.DefenseSeconds);
+        }
+    }
+
+    // Muda os tempos da mesa (e do combate em andamento, a partir do próximo passo).
+    public Task SetCombatTimes(int turnSeconds, int defenseSeconds) => MasterCombat((room, combat) =>
+    {
+        if (!CombatTimes.Contains(turnSeconds) || !CombatTimes.Contains(defenseSeconds))
+        {
+            throw new HubException("INVALID_REQUEST");
+        }
+        room.TurnSeconds = turnSeconds;
+        room.DefenseSeconds = defenseSeconds;
+        Persist(CurrentSeat().Code, room);
+        if (combat is null)
+        {
+            return;
+        }
+        combat.TurnSeconds = turnSeconds;
+        combat.DefenseSeconds = defenseSeconds;
+        // O passo atual recomeça a contar com o tempo novo.
+        if (combat.Phase == "turns" && !combat.Paused)
+        {
+            combat.StepEndsUtc = combat.Step is "reflex" or "areaDefense" ? combat.DefenseDeadline()
+                : combat.Step == "counter" ? combat.ReactionDeadline() : combat.TurnDeadline();
+        }
+    });
 }
+
+public sealed record CombatTimesView(int TurnSeconds, int DefenseSeconds);

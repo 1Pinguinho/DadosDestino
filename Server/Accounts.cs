@@ -279,6 +279,12 @@ public sealed class AccountStore
                     sheet.Hp.Current = Sheet.Clamp(existing.Hp.Current, Sheet.MinHp, sheet.Hp.Max);
                     sheet.Ea.Current = Sheet.Clamp(existing.Ea.Current, 0, sheet.Ea.Max);
                     sheet.San.Current = Sheet.Clamp(existing.San.Current, 0, sheet.San.Max);
+                    // Itens: se o servidor mexeu depois do que esta ficha viu, valem os do servidor.
+                    if (sheet.ItemsRev != existing.ItemsRev)
+                    {
+                        sheet.Items = existing.Items.Select(item => item.Normalized()).ToList();
+                    }
+                    sheet.ItemsRev = existing.ItemsRev;
                 }
             }
             incoming.Version = current.Version + 1;
@@ -350,6 +356,31 @@ public sealed class AccountStore
         return clean;
     }
 
+    // Mexe nos itens da ficha ativa (usar no combate, receber do baú). change devolve o
+    // resultado; se devolver null, nada é salvo. Sobe o ItemsRev para a ficha aberta recarregar.
+    public T? ChangeItems<T>(string accountId, Func<List<InventoryItem>, T?> change) where T : class
+    {
+        lock (gate)
+        {
+            var document = LoadSheets(accountId);
+            var sheet = document.Active;
+            if (sheet is null)
+            {
+                return null;
+            }
+            var result = change(sheet.Items);
+            if (result is null)
+            {
+                return null;
+            }
+            sheet.Items = sheet.Items.Where(item => item.Quantity > 0 || item.Category == "other").Take(InventoryItem.MaxSheetItems).ToList();
+            sheet.ItemsRev++;
+            document.Version++;
+            StoreSheets(accountId, document);
+            return result;
+        }
+    }
+
     // Resumo da ficha ativa para a mesa (barras de HP e EA), sem copiar o documento todo.
     public SheetStatus? Status(string accountId)
     {
@@ -369,7 +400,7 @@ public sealed class AccountStore
                 }
             }
             return new SheetStatus(sheet.Id, sheet.Name, sheet.Hp.Current, sheet.Hp.Max, sheet.Ea.Current, sheet.Ea.Max,
-                sheet.System, sheet.Def().Stats.Contains("ea"), names);
+                sheet.System, sheet.Def().Stats.Contains("ea"), names, sheet.ItemsRev);
         }
     }
 
@@ -527,7 +558,7 @@ public sealed record AccountInfo(string Id, string Username, int AvatarVersion);
 // System e Names: para a mesa mostrar os nomes das barras do sistema (PV, PE, PM...) e
 // esconder a de energia quando o sistema não tem.
 public sealed record SheetStatus(string SheetId, string Name, int Hp, int HpMax, int Ea, int EaMax,
-    string System = "abismo", bool HasEa = true, IReadOnlyDictionary<string, string>? Names = null);
+    string System = "abismo", bool HasEa = true, IReadOnlyDictionary<string, string>? Names = null, int ItemsRev = 0);
 
 public sealed record SessionResult(string Token, DateTime ExpiresUtc, bool Remember, AccountInfo Account);
 

@@ -30,6 +30,8 @@ O mestre tem a aba "Escudo": testes às cegas, trilha ambiente, chefes, inimigos
 notas secretas. Habilidades de buff dão bônus de perícia, dano ou ações por alguns turnos.
 No combate, clique na mesa de quem você quer atacar; sem inimigos de pé, ele termina sozinho
 em 30 segundos.
+Condições (atordoado, cego, amedrontado, lento, silenciado, enfraquecido), desfazer do mestre,
+tempo da vez ajustável, itens na ficha e baú de loot (o mestre dá ou libera para os jogadores).
 Chefes prontos têm arma, perícias, habilidades e várias ações por turno, e podem lutar
 sozinhos (combate automático), que o mestre liga e desliga quando quiser.
 

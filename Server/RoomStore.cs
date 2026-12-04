@@ -84,6 +84,12 @@ public sealed class SavedRoom
     public string System { get; set; } = "abismo";
     // Combate pronto armado: entra sozinho no próximo combate.
     public string? ArmedPresetId { get; set; }
+    // Tempo da vez e da defesa (segundos; 0 = sem limite).
+    public int TurnSeconds { get; set; } = 60;
+    public int DefenseSeconds { get; set; } = 60;
+    // Baú de loot (itens esperando dono) e se está liberado para os jogadores.
+    public List<ChestEntry> Chest { get; set; } = new();
+    public bool ChestOpen { get; set; }
     public DateTime UpdatedUtc { get; set; }
 }
 
@@ -202,6 +208,7 @@ public sealed class BossPhase
 public sealed class InventoryItem
 {
     public const int MaxItems = 20;
+    public const int MaxSheetItems = 40;
     public static readonly string[] Categories = { "potion", "weapon", "consumable", "other" };
 
     public string Id { get; set; } = string.Empty;
@@ -256,4 +263,11 @@ public sealed class PresetEntry
 {
     public string TemplateId { get; set; } = string.Empty;
     public int Count { get; set; } = 1;
+}
+
+// Item guardado no baú de loot da mesa (e de onde veio).
+public sealed class ChestEntry
+{
+    public InventoryItem Item { get; set; } = new();
+    public string From { get; set; } = string.Empty;
 }
