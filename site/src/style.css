@@ -1515,3 +1515,6 @@ html.reduce-motion .seat-weather { display: none; }
 @media (max-width: 640px) {
   .chest-add, .sheet-items .inventory-item { grid-template-columns: 1fr 1fr; }
 }
+/* Organizar combate: respiro entre os blocos (ordem, status, adicionar chefe, botões). */
+.combat-master > :not(summary) { margin-top: 10px; }
+.combat-master > .combat-order { margin-top: 10px; }

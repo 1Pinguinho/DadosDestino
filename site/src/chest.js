@@ -178,7 +178,8 @@ export function initChest({ manager }) {
         open = true;
         render();
       });
-      details.append(adding ? addForm() : null, el('div', { class: 'chest-tools' }, toggle, adding ? null : add));
+      // append nativo escreveria "null": só entra o que existe.
+      details.append(...[adding ? addForm() : null, el('div', { class: 'chest-tools' }, toggle, adding ? null : add)].filter(Boolean));
     }
     if (activity || feedback) {
       details.append(el('p', { class: 'room-feedback chest-activity', text: feedback || activity }));
