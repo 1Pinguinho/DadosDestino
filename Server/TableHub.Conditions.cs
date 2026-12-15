@@ -9,6 +9,8 @@ namespace RolagemRpg;
 // - Lento: só 1 ação por turno (perde as ações extras) e −2 na defesa.
 // - Silenciado: não usa habilidades de magia nem invocação.
 // - Enfraquecido: causa metade do dano.
+// - Sono: perde a vez por 3 turnos; quem ataca acerta sempre e causa o dobro do dano,
+//   e o golpe acorda o alvo.
 public sealed partial class TableHub
 {
     private static bool HasCondition(Fighter fighter, string id) => fighter.Statuses.Any(effect => effect.Id == id);
@@ -47,6 +49,14 @@ public sealed partial class TableHub
             throw new HubException("SILENCED");
         }
     }
+
+    private static bool Asleep(Fighter fighter) => HasCondition(fighter, "sono");
+
+    // Dano dobrado em quem está dormindo (antes da resistência, como o crítico).
+    private static int SleepDamage(Fighter victim, int dealt) => Asleep(victim) ? dealt * 2 : dealt;
+
+    // Ser atingido acorda.
+    private static void WakeUp(Fighter victim) => victim.Statuses.RemoveAll(effect => effect.Id == "sono");
 
     // Enfraquecido: metade do dano (arredondado para baixo).
     private static int WeakenDamage(Fighter attacker, int raw) => HasCondition(attacker, "enfraquecido") ? raw / 2 : raw;

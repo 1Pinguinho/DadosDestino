@@ -93,19 +93,21 @@ public sealed partial class TableHub
         combat.Critical = natural == 20;
         combat.AttackTotal = total;
         combat.AutoNextUtc = DateTime.UtcNow + AutoDelay;
+        // Alvo dormindo: acerto garantido (nem o 1 natural erra) e sem defesa.
+        var sleeping = Asleep(target);
         // 1 natural no ataque sempre erra (espelho do 20, que sempre acerta).
-        if (natural == 1)
+        if (natural == 1 && !sleeping)
         {
             current.Stats.Misses++;
             combat.LastEvent = new CombatEvent("fumble", current.Id, target.Id, total) { AbilityName = combat.AbilityName };
             EndAction(combat, room);
             return;
         }
-        if (type == "magic")
+        if (type == "magic" || sleeping)
         {
-            // Magia: o alvo não rola contra. Vai direto para o dano.
+            // Magia (ou alvo dormindo): o alvo não rola contra. Vai direto para o dano.
             current.Stats.Hits++;
-            combat.LastEvent = new CombatEvent("magicHit", current.Id, target.Id, total) { Critical = combat.Critical, AbilityName = combat.AbilityName };
+            combat.LastEvent = new CombatEvent(sleeping ? "sleepHit" : "magicHit", current.Id, target.Id, total) { Critical = combat.Critical, AbilityName = combat.AbilityName };
             if (combat.FixedDamage is { } fixedDamage)
             {
                 ApplyAttackDamage(room, combat, target, fixedDamage);
@@ -149,11 +151,13 @@ public sealed partial class TableHub
         current.Stats.Hits++;
         foreach (var target in targets)
         {
-            combat.AreaTargets.Add(new AreaTarget { Id = target.Id });
+            // Quem dorme não se defende: leva o golpe inteiro.
+            combat.AreaTargets.Add(new AreaTarget { Id = target.Id, Fraction = Asleep(target) ? 1 : null });
         }
         combat.Step = "areaDefense";
         combat.StepEndsUtc = combat.DefenseDeadline();
         combat.LastEvent = new CombatEvent("areaAttack", current.Id, null, total) { Critical = combat.Critical, AbilityName = power.Name, Skill = power.DefenseSkill };
+        FinishAreaDefense(combat);
     }
 
     private static void ResolveAreaDefense(RoomState room, CombatState combat, Fighter defender, int total, int? natural)
@@ -253,11 +257,12 @@ public sealed partial class TableHub
                     continue;
                 }
                 var fraction = area.Fraction ?? 1;
-                area.Damage = Math.Max(0, (int)Math.Floor(dealt * fraction) - ResistanceOf(room, victim, type));
+                area.Damage = Math.Max(0, (int)Math.Floor(SleepDamage(victim, dealt) * fraction) - ResistanceOf(room, victim, type));
                 if (SevereWound(room, combat, victim, area.Damage))
                 {
                     wounds.Add(victim.Id);
                 }
+                WakeUp(victim);
                 sum += area.Damage;
                 var hitEvent = new CombatEvent("areaHit", current.Id, victim.Id, area.Damage) { Fraction = fraction, AbilityName = combat.AbilityName };
                 // Status só em quem levou o dano inteiro.
@@ -268,8 +273,9 @@ public sealed partial class TableHub
             EndAction(combat, room);
             return;
         }
-        var damage = Math.Max(0, dealt - ResistanceOf(room, target, type));
+        var damage = Math.Max(0, SleepDamage(target, dealt) - ResistanceOf(room, target, type));
         var wound = SevereWound(room, combat, target, damage);
+        WakeUp(target);
         var damageEvent = new CombatEvent("damage", current.Id, target.Id, damage)
         {
             Critical = combat.Critical, AbilityName = combat.AbilityName, Wounds = wound ? new[] { target.Id } : null,

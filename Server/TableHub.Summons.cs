@@ -177,8 +177,9 @@ public sealed partial class TableHub
             }
             var strike = SummonStrike(summon);
             var raw = BossRoll(room, summon, strike.Notation, "damage", strike.Type, strike.Name).Total;
-            var damage = Math.Max(0, raw - ResistanceOf(room, victim, strike.Type));
+            var damage = Math.Max(0, SleepDamage(victim, raw) - ResistanceOf(room, victim, strike.Type));
             DamageFighter(room, combat, victim, damage, summon);
+            WakeUp(victim);
             var hit = new CombatEvent("summonHit", summon.Id, victim.Id, damage) { AbilityName = strike.Name };
             if (strike.Statuses.Count > 0 && !victim.Dead)
             {

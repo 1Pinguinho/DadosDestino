@@ -14,12 +14,12 @@ export const STATUS_ICONS = {
   queimando: '🔥', chamaInfernal: '🌋', sangrando: '🩸', hemorragia: '🫀', envenenado: '🧪', corroido: '🦠',
   eletrocutado: '⚡', congelamento: '❄️', necrose: '💀', sobrecarga: '🔮', deterioracao: '🌑', ruptura: '🌀',
   provocar: '😤',
-  atordoado: '💫', cego: '🙈', amedrontado: '😨', lento: '🐌', silenciado: '🤐', enfraquecido: '🥀',
+  atordoado: '💫', cego: '🙈', amedrontado: '😨', lento: '🐌', silenciado: '🤐', enfraquecido: '🥀', sono: '💤',
 };
 // Status de dano (os que o mestre aplica na mão e que dá para escolher num ataque comum).
 const STATUS_IDS = Object.keys(STATUS_ICONS).filter((id) => id !== 'provocar');
 // Condições: efeitos sem dano (a descrição aparece nos chips e nos ícones).
-export const CONDITION_IDS = ['atordoado', 'cego', 'amedrontado', 'lento', 'silenciado', 'enfraquecido'];
+export const CONDITION_IDS = ['atordoado', 'cego', 'amedrontado', 'lento', 'silenciado', 'enfraquecido', 'sono'];
 const statusList = (ids) => (ids || []).map((id) => `${STATUS_ICONS[id] || ''} ${t(`status.${id}`)}`).join(', ');
 
 // Cartão do resumo do combate (aparece ao encerrar e fica no chat).

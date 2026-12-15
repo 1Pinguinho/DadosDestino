@@ -82,7 +82,7 @@ export function statusChips(ids, selected, onChange) {
     const chip = el('button', { type: 'button', class: 'status-chip', 'data-status': id, 'aria-pressed': String(chosen.has(id)) },
       statusIcon(id), el('span', { text: t(`status.${id}`) }));
     if (CONDITION_IDS.includes(id)) {
-      chip.title = t(`statusInfo.`);
+      chip.title = t(`statusInfo.${id}`);
     }
     chip.addEventListener('click', () => {
       if (chosen.has(id)) {

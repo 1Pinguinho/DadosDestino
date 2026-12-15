@@ -75,7 +75,7 @@ export function traitsEditor(item, { onChange = () => {} } = {}) {
       });
       return el('li', { class: `trait-row${trait.curse ? ' is-curse' : ''}` },
         el('span', { class: 'trait-mark', text: trait.curse ? '☠' : '✦', 'aria-hidden': 'true' }),
-        el('span', { class: 'trait-name', text: trait.name }), el('small', { class: 'trait-text', text: trait.text }), remove);
+        el('div', { class: 'trait-body' }, el('span', { class: 'trait-name', text: trait.name }), el('small', { class: 'trait-text', text: trait.text })), remove);
     }));
     const adder = (curse) => {
       const full = curse ? counts.curses >= limits.curses : counts.passives >= limits.passives;

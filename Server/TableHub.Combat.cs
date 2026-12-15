@@ -714,12 +714,13 @@ public sealed partial class TableHub
                 fighter.Helped = false;
                 continue;
             }
-            // Atordoado: perde esta vez (os status contam o turno normalmente).
-            if (room is not null && HasCondition(fighter, "atordoado"))
+            // Atordoado ou dormindo: perde esta vez (os status contam o turno normalmente).
+            if (room is not null && (HasCondition(fighter, "atordoado") || Asleep(fighter)))
             {
+                var asleep = Asleep(fighter);
                 TickStatuses(room, combat, fighter);
                 TickBuffs(fighter);
-                combat.LastEvent = new CombatEvent("stunned", null, fighter.Id, null);
+                combat.LastEvent = new CombatEvent(asleep ? "asleep" : "stunned", null, fighter.Id, null);
                 continue;
             }
             fighter.PotionUsed = false;

@@ -1658,7 +1658,7 @@ button.economy-pip.is-used { opacity: .65; }
 .sheet-items .inventory-item[data-kind='armor'] { border-left-color: #8aa4d6; }
 .sheet-items .inventory-item[data-kind='remedy'] { border-left-color: #d68ab4; }
 .inventory-item.is-equipped { background: color-mix(in srgb, #8aa4d6 9%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, #8aa4d6 40%, transparent); }
-.inventory-item > .item-note, .inventory-item > .item-passive, .inventory-item > .item-wide { grid-column: 1 / -1; }
+.inventory-item > .item-note, .inventory-item > .item-passive, .inventory-item > .item-wide { grid-column: 1 / -1; min-width: 0; }
 .inventory-item .item-note { height: 26px; font-size: 11px; color: var(--muted); }
 .item-passive { padding-left: 4px; color: var(--accent-strong); font: italic 11px/1.4 var(--serif); }
 .armor-extra input { width: 64px; }
@@ -1695,16 +1695,17 @@ button.economy-pip.is-used { opacity: .65; }
 .inventory-item[data-tier='epic'] { border-left: 3px solid color-mix(in srgb, #b48cff 70%, var(--line)); }
 .inventory-item[data-tier='high'] { border-left: 3px solid var(--warm); box-shadow: inset 0 0 0 1px var(--warm-soft); }
 .item-tier { font: 10px var(--mono); color: var(--muted); letter-spacing: .02em; }
-.traits-editor { display: grid; gap: 6px; padding: 8px; border: 1px dashed var(--line); border-radius: 4px; background: var(--glass); }
+.traits-editor { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 6px; padding: 8px; border: 1px dashed var(--line); border-radius: 4px; background: var(--glass); }
 .traits-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font: 10px var(--mono); color: var(--muted); }
 .trait-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.trait-row { display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: 6px; padding: 5px 7px; border: 1px solid var(--accent-line); border-radius: 3px; background: var(--accent-soft); }
+.trait-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 6px; padding: 5px 7px; border: 1px solid var(--accent-line); border-radius: 3px; background: var(--accent-soft); }
 .trait-row.is-curse { border-color: color-mix(in srgb, var(--bad) 55%, transparent); background: color-mix(in srgb, var(--bad) 12%, transparent); }
 .trait-mark { font-size: 12px; line-height: 1.4; }
 .trait-name { font: 600 12px var(--serif); }
-.trait-text { display: block; font-size: 11px; color: var(--muted); line-height: 1.35; }
+.trait-body { min-width: 0; }
+.trait-text { display: block; font-size: 11px; color: var(--muted); line-height: 1.35; overflow-wrap: anywhere; }
 .traits-add, .traits-custom { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.traits-add select, .traits-custom input { min-width: 0; flex: 1 1 180px; height: 30px; padding: 0 6px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface); color: var(--ink); font-size: 12px; }
+.traits-add select, .traits-custom input { min-width: 0; width: 0; flex: 1 1 180px; height: 30px; padding: 0 6px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface); color: var(--ink); font-size: 12px; }
 /* Partes do corpo vestidas, no inventário. */
 .inventory-summary-box { display: grid; gap: 6px; }
 .equip-panel { display: grid; gap: 6px; }

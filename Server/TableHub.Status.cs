@@ -34,6 +34,7 @@ public sealed partial class TableHub
         new("lento", 0, 0, 0, 0, 1, 2, true),
         new("silenciado", 0, 0, 0, 0, 1, 2, true),
         new("enfraquecido", 0, 0, 0, 0, 1, 2, true),
+        new("sono", 0, 0, 0, 0, 1, 3, true),
     };
 
     private static int Roll(int count, int sides)

@@ -388,7 +388,7 @@ public sealed class Power
     // Status que dá para colocar numa habilidade (os de dano e o Provocar).
     public const string Taunt = "provocar";
     // Condições: efeitos sem dano (regras no combate).
-    public static readonly string[] ConditionIds = { "atordoado", "cego", "amedrontado", "lento", "silenciado", "enfraquecido" };
+    public static readonly string[] ConditionIds = { "atordoado", "cego", "amedrontado", "lento", "silenciado", "enfraquecido", "sono" };
     public static readonly string[] EffectIds = DamageStatusIds.Concat(ConditionIds).Append(Taunt).ToArray();
 
     // Lista de status limpa (só ids válidos, sem repetir).
