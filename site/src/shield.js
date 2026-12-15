@@ -3,11 +3,60 @@
 // Os chefes ficam na conta do mestre e servem para qualquer mesa dele.
 import { t, errorText } from './i18n.js';
 import { api, currentAccount, onAccountChange } from './account.js';
-import { SKILLS } from './sheet.js';
+import { SKILLS, bookItemCatalog } from './sheet.js';
 import { STATUS_ICONS, combatTimesRow } from './combat.js';
-import { newPower, powerCard, statusPicker, statusChips } from './power-editor.js';
+import { itemRow, newItem, newPower, powerCard, statusPicker, statusChips } from './power-editor.js';
 import { AMBIENT_SCENES } from './ambient.js';
 import { icon, KIND_ICONS } from './icons.js';
+import { PRESSURE, FLOOR_TYPES, EVENT_TARGET, pressureEventBonus, rollFloorEvent, rollFloorType } from './pressure.js';
+import { DRAGONS } from './data/dragons.js';
+import { MISSION_RANKS, MARK_GRADES } from './data/reference.js';
+import { ACCESSORY_SLOTS, ARMOR_SLOTS, MAX_RARITY, averageNotation, damageBudget, recommendedPowers } from './rules.js';
+import { ACCESSORY_TYPES, ARMOR_FAMILIES } from './data/equipment.js';
+import { WEAPON_FAMILIES } from './data/weapons.js';
+import { NAMED_WEAPONS, accessoryItem, armorPiece, baseItem, dragonTreasure, namedItem, randomItem, tierLabel, traitSummary, weaponItem } from './forge.js';
+
+// Fragmentos Dracônicos de cada dragão (pelo ranking, #1 é o mais forte): os nove somam 60,
+// o que leva do nível 40 ao 100. O mestre muda no editor do chefe.
+const DRAGON_FRAGMENTS = { 1: 11, 2: 9, 3: 8, 4: 7, 5: 7, 6: 6, 7: 5, 8: 4, 9: 3 };
+
+// Efeitos automáticos das passivas de um item, em texto curto ("Magia +4, EA máxima +30").
+function fxSummary(traits) {
+  const plus = (value) => (value >= 0 ? `+${value}` : String(value));
+  return (traits || []).flatMap((trait) => trait.fx || []).map((fx) => {
+    switch (fx.t) {
+      case 'skill': return `${fx.k === '*' ? t('inv.stat.allSkills') : t(`skill.${fx.k}`)} ${plus(fx.v)}`;
+      case 'resist': return `${t(`resist.${fx.k}`)} ${plus(fx.v)}`;
+      case 'max': return `${t('inv.stat.max', { stat: t(`stat.${fx.k}`) })} ${plus(fx.v)}`;
+      case 'init': case 'atk': return `${t(`inv.stat.${fx.t}`)} ${plus(fx.v)}`;
+      case 'immune': return t('named.immune', { name: t(`status.${fx.k}`) });
+      case 'onhit': return t('named.onhit', { name: t(`status.${fx.k}`) });
+      case 'light': return t('named.light');
+      default: return '';
+    }
+  }).filter(Boolean).join(', ');
+}
+
+// Nível do grupo para o aviso de orçamento do chefe (fica neste computador).
+const PARTY_LEVEL_KEY = 'dados-destino-party-level';
+const MAX_BOSS_STATUS = 999999;
+// Itens guardados na Forja (ficam neste computador; viram drop de chefes ou presente).
+const FORGE_KEY = 'dados-destino-forge';
+const MAX_FORGE = 60;
+const loadForge = () => {
+  try {
+    const list = JSON.parse(localStorage.getItem(FORGE_KEY) || '[]');
+    return Array.isArray(list) ? list.slice(0, MAX_FORGE) : [];
+  } catch {
+    return [];
+  }
+};
+const saveForge = (list) => localStorage.setItem(FORGE_KEY, JSON.stringify(list.slice(0, MAX_FORGE)));
+// Texto curto de um item forjado: raridade, parte do corpo e passivas.
+const itemLine = (item) => [item.name, ['weapon', 'armor', 'accessory'].includes(item.category) ? tierLabel(item.rarity) : t(`item.cat.${item.category}`),
+  item.slot ? t(`slot.${item.slot}`) : '', item.category === 'weapon' ? item.notation : '',
+  (item.traits || []).length ? `${(item.traits || []).filter((trait) => !trait.curse).length}✦ ${(item.traits || []).filter((trait) => trait.curse).length}☠` : '']
+  .filter(Boolean).join(' · ');
 
 function el(tag, props = {}, ...children) {
   const element = document.createElement(tag);
@@ -27,7 +76,6 @@ function el(tag, props = {}, ...children) {
 }
 
 const CATEGORIES = ['boss', 'enemy', 'npc'];
-const ITEM_CATEGORIES = ['potion', 'weapon', 'consumable', 'other'];
 
 export function initShield({ manager }) {
   const view = document.querySelector('#shield-view');
@@ -46,6 +94,11 @@ export function initShield({ manager }) {
   let bossFeedback = '';
   let notesStatus = '';
   let ambientScene = '';
+  let pressure = 0; // Pressão Abissal da mesa
+  let pressureFeedback = '';
+  let floorRoll = null; // último teste de Evento de Andar
+  let floorType = '';
+  let floorTypeRoll = null;
   let bossTab = 'boss'; // aba aberta: chefes, inimigos ou NPCs
   let presets = null; // combates prontos da conta
   let armedPreset = ''; // combate pronto que entra no próximo combate desta mesa
@@ -54,6 +107,10 @@ export function initShield({ manager }) {
   let armedPresetDelete = '';
   let presetFeedback = '';
   let combatTimes = null; // tempo da vez e da defesa desta mesa
+  // Forja: o que está montando agora e o que já guardou.
+  const forge = { kind: 'weapon', slot: '', family: WEAPON_FAMILIES[0]?.family || '', weapon: '', armor: ARMOR_FAMILIES[0].id, type: '',
+    rarity: 1, keepRarity: false, named: false, namedGroup: 'dragon', draft: null, saved: loadForge(), feedback: '', give: '' };
+  let forgeElement = null;
   // O que o mestre já escolheu no teste às cegas (a aba redesenha quando a sala muda).
   const blindChoice = { who: '', test: 'percepcao', notation: '1d20', label: '', sees: false };
 
@@ -264,6 +321,36 @@ export function initShield({ manager }) {
         el('div', { class: 'boss-info' }, el('strong', { text: boss.name }), el('small', { text: stats }), combatInfo ? el('small', { text: combatInfo }) : null, boss.note ? el('p', { text: boss.note }) : null),
         el('div', { class: 'boss-actions' }, put, edit, duplicate, remove)));
     }
+    // Dragões do livro (Parte VII) como chefes prontos: escolhe e põe no Escudo.
+    let dragonsBox = null;
+    if (bossTab === 'boss') {
+      const pick = el('select', { 'aria-label': t('dragon.pick') }, el('option', { value: '', text: t('dragon.pick') }),
+        ...DRAGONS.map((dragon, index) => el('option', { value: String(index), text: t('dragon.option', { n: dragon.n, name: dragon.title, hp: dragon.template.hp.toLocaleString() }) })));
+      const info = el('small', { class: 'catalog-note', role: 'status' });
+      pick.addEventListener('change', () => {
+        const dragon = DRAGONS[Number(pick.value)];
+        info.textContent = dragon ? [dragon.place, dragon.elements, `${t('dragon.weapon')}: ${dragon.signature}`].filter(Boolean).join(' — ') : '';
+      });
+      const put = el('button', { class: 'room-button', type: 'button', text: t('dragon.add') });
+      put.addEventListener('click', () => {
+        const dragon = DRAGONS[Number(pick.value)];
+        if (!pick.value || !dragon) {
+          pick.focus();
+          return;
+        }
+        const template = structuredClone(dragon.template);
+        template.id = '';
+        template.powers = template.powers.map((power) => ({ ...newPower(true), ...power, id: crypto.randomUUID().replaceAll('-', '') }));
+        // O tesouro do dragão (arma de fogo extraordinária que ele guarda) entra como drop.
+        const treasure = dragonTreasure(dragon.n);
+        Object.assign(template, { immunities: [], weaponStatusIds: [], weaponTauntTurns: 1, inventory: [], phase2: null,
+          drops: treasure ? [namedItem(treasure)] : [], dragonFragments: DRAGON_FRAGMENTS[dragon.n] || 0 });
+        saveBosses([...bosses, template]);
+        info.textContent = t('dragon.added', { name: template.name });
+      });
+      dragonsBox = el('details', { class: 'dragon-picker' }, el('summary', { text: t('dragon.title') }),
+        el('p', { class: 'field-hint', text: t('dragon.hint') }), el('div', { class: 'catalog-picker' }, pick, put, info));
+    }
     const add = el('button', { class: 'room-button', type: 'button', text: t(`shield.new.${bossTab}`) });
     add.addEventListener('click', () => {
       bossFormElement = null;
@@ -275,6 +362,7 @@ export function initShield({ manager }) {
       el('p', { class: 'field-hint', text: t(`shield.tabHint.${bossTab}`) }),
       list.children.length ? list : el('p', { class: 'field-hint', text: t(`shield.empty.${bossTab}`) }),
       editing ? (bossFormElement ||= bossForm()) : add,
+      editing ? null : dragonsBox,
       el('p', { class: 'room-feedback', text: bossFeedback }));
   }
 
@@ -298,8 +386,8 @@ export function initShield({ manager }) {
     const choose = (options, value, label) => el('select', { 'aria-label': label },
       ...options.map(([id, text]) => el('option', { value: id, text, selected: id === value })));
     const name = field('sheet.name', 'text', editing.name, { maxLength: 30 });
-    const hp = field('combat.bossHp', 'number', editing.hp, { min: 1, max: 9999 });
-    const ea = field('boss.ea', 'number', editing.ea ?? 0, { min: 0, max: 9999 });
+    const hp = field('combat.bossHp', 'number', editing.hp, { min: 1, max: MAX_BOSS_STATUS });
+    const ea = field('boss.ea', 'number', editing.ea ?? 0, { min: 0, max: MAX_BOSS_STATUS });
     const actions = field('boss.actions', 'number', editing.actions ?? 1, { min: 1, max: 5 });
     const reflex = field('combat.bossReflex', 'number', editing.reflexBonus, { min: -99, max: 99 });
     const physical = field('resist.physical', 'number', editing.resistPhysical, { min: 0, max: 999 });
@@ -369,35 +457,48 @@ export function initShield({ manager }) {
     editing.inventory ||= [];
     const inventoryBox = el('div', { class: 'inventory-list' });
     const drawInventory = () => {
-      inventoryBox.replaceChildren(...editing.inventory.map((item, index) => {
-        const set = (key, value) => { item[key] = value; };
-        const name = el('input', { type: 'text', maxLength: 30, value: item.name || '', placeholder: t('item.name'), 'aria-label': t('item.name') });
-        name.addEventListener('input', () => set('name', name.value));
-        const kind = choose(ITEM_CATEGORIES.map((id) => [id, t(`item.cat.${id}`)]), item.category || 'potion', t('item.category'));
-        kind.addEventListener('change', () => { set('category', kind.value); drawInventory(); });
-        const notation = el('input', { type: 'text', maxLength: 40, value: item.notation || '', placeholder: item.category === 'potion' ? '2d8+2' : '1d8+3', spellcheck: false,
-          'aria-label': t(item.category === 'potion' ? 'item.recoverDice' : 'item.damageDice'), hidden: item.category === 'other' });
-        notation.addEventListener('input', () => set('notation', notation.value.replace(/\s+/g, '')));
-        const quantity = el('input', { type: 'number', min: 0, max: 99, value: String(item.quantity ?? 1), 'aria-label': t('item.quantity'), title: t('item.quantity') });
-        quantity.addEventListener('input', () => set('quantity', Math.min(99, Math.max(0, Number.parseInt(quantity.value, 10) || 0))));
-        const extra = item.category === 'potion'
-          ? choose([['hp', t('stat.hp')], ['ea', t('stat.ea')]], item.recoverStat || 'hp', t('item.restores'))
-          : choose(['physical', 'magic', 'pierce'].map((id) => [id, t(`kind.${id}`)]), item.damageType || 'physical', t('boss.weaponType'));
-        extra.hidden = item.category === 'other';
-        extra.addEventListener('change', () => set(item.category === 'potion' ? 'recoverStat' : 'damageType', extra.value));
-        const remove = el('button', { class: 'text-button', type: 'button', text: '×', 'aria-label': t('sheet.removeItem') });
-        remove.addEventListener('click', () => { editing.inventory.splice(index, 1); drawInventory(); });
-        return el('div', { class: 'inventory-item' }, kind, name, notation, extra, el('label', { class: 'inventory-qty' }, el('span', { text: '×' }), quantity), remove);
-      }));
+      inventoryBox.replaceChildren(...editing.inventory.map((item, index) => itemRow(item, {
+        redraw: drawInventory,
+        test: (id) => Number(editing.skills?.[id]) || 0,
+        onRemove: () => { editing.inventory.splice(index, 1); drawInventory(); },
+      })));
     };
     drawInventory();
     const addItem = el('button', { class: 'room-button', type: 'button', text: t('item.add') });
     addItem.addEventListener('click', () => {
       if (editing.inventory.length < 20) {
-        editing.inventory.push({ id: crypto.randomUUID().replaceAll('-', ''), name: '', category: 'potion', notation: '', quantity: 1, recoverStat: 'hp', damageType: 'physical' });
+        editing.inventory.push(newItem());
         drawInventory();
       }
     });
+
+    // Recompensa ao cair: itens da Forja (vão para o baú) e Fragmentos Abissais (cada jogador).
+    editing.drops ||= [];
+    const dropsBox = el('ul', { class: 'drop-list' });
+    const dropPick = el('select', { 'aria-label': t('drop.add') });
+    const drawDrops = () => {
+      dropsBox.replaceChildren(...editing.drops.map((item, index) => {
+        const remove = el('button', { type: 'button', class: 'text-button', text: '×', 'aria-label': t('drop.remove') });
+        remove.addEventListener('click', () => { editing.drops.splice(index, 1); drawDrops(); });
+        return el('li', { class: 'drop-row', title: traitSummary(item) }, el('span', { text: itemLine(item) }), remove);
+      }));
+      dropPick.replaceChildren(el('option', { value: '', text: forge.saved.length || forge.draft ? t('drop.add') : t('drop.empty') }),
+        ...(forge.draft ? [el('option', { value: 'draft', text: t('drop.fromDraft', { name: forge.draft.name || '?' }) })] : []),
+        ...forge.saved.map((item, index) => el('option', { value: String(index), text: itemLine(item) })));
+      dropPick.disabled = editing.drops.length >= 10;
+    };
+    dropPick.addEventListener('change', () => {
+      const source = dropPick.value === 'draft' ? forge.draft : forge.saved[Number(dropPick.value)];
+      if (source && editing.drops.length < 10) {
+        editing.drops.push({ ...structuredClone(source), id: crypto.randomUUID().replaceAll('-', '') });
+      }
+      drawDrops();
+    });
+    drawDrops();
+    const fragments = el('input', { type: 'number', min: 0, max: 9, value: String(editing.fragments || 0), 'aria-label': t('drop.fragments') });
+    fragments.addEventListener('input', () => { editing.fragments = Math.min(9, Math.max(0, Number.parseInt(fragments.value, 10) || 0)); });
+    const dragonFragments = el('input', { type: 'number', min: 0, max: 60, value: String(editing.dragonFragments || 0), 'aria-label': t('drop.dragonFragments'), title: t('drop.dragonFragmentsHint') });
+    dragonFragments.addEventListener('input', () => { editing.dragonFragments = Math.min(60, Math.max(0, Number.parseInt(dragonFragments.value, 10) || 0)); });
 
     // Segunda fase (opcional).
     const phaseBox = el('div', { class: 'boss-phase' });
@@ -427,6 +528,48 @@ export function initShield({ manager }) {
     };
     drawPhase();
 
+    // Orçamento (Livro do Mestre, seções 42-44): compara a média do dano com o teto
+    // contra um grupo do nível escolhido.
+    const partyLevel = el('input', { type: 'number', min: 0, max: 49, value: localStorage.getItem(PARTY_LEVEL_KEY) || '10', 'aria-label': t('budget.partyLevel') });
+    const budgetOut = el('ul', { class: 'budget-lines' });
+    const drawBudget = () => {
+      localStorage.setItem(PARTY_LEVEL_KEY, partyLevel.value);
+      const level = Number.parseInt(partyLevel.value, 10) || 0;
+      const budget = damageBudget(level);
+      const boss = (editing.category || 'boss') === 'boss';
+      const cap = boss ? budget.bossHit : budget.common;
+      const lines = [[t(boss ? 'budget.capsBoss' : 'budget.capsCommon', { ...budget, level }), false]];
+      const attacks = [];
+      if (editing.weaponDice) {
+        attacks.push([editing.weaponName || t('boss.weapon'), averageNotation(editing.weaponDice)]);
+      }
+      for (const power of editing.powers || []) {
+        if (['physical', 'magic', 'pierce'].includes(power.kind) && power.notation) {
+          attacks.push([power.name || t('power.name'), averageNotation(power.notation)]);
+        }
+      }
+      for (const [name, average] of attacks) {
+        if (average === null) {
+          continue;
+        }
+        const over = average > cap;
+        lines.push([t(over ? 'budget.attackOver' : 'budget.attackOk', { name, average: Math.round(average), cap }), over]);
+      }
+      const best = Math.max(0, ...attacks.map(([, average]) => average || 0));
+      if (boss && best && best * (editing.actions || 1) > budget.bossRound) {
+        lines.push([t('budget.roundOver', { total: Math.round(best * (editing.actions || 1)), cap: budget.bossRound, actions: editing.actions || 1 }), true]);
+      }
+      const [low, high] = recommendedPowers(level);
+      const count = (editing.powers || []).length;
+      if (count > high) {
+        lines.push([t('budget.powersOver', { count, low, high, level }), true]);
+      }
+      budgetOut.replaceChildren(...lines.map(([text, warn]) => el('li', { class: warn ? 'is-over' : '', text })));
+    };
+    partyLevel.addEventListener('input', drawBudget);
+    const budgetBox = el('details', { class: 'boss-budget' }, el('summary', { text: t('budget.title') }),
+      el('label', { class: 'sheet-field' }, el('span', { text: t('budget.partyLevel') }), partyLevel), budgetOut);
+
     const save = el('button', { class: 'room-button room-button-primary', type: 'submit', text: t('room.save') });
     const cancel = el('button', { class: 'room-button', type: 'button', text: t('shortcut.cancel') });
     cancel.addEventListener('click', closeBossForm);
@@ -441,7 +584,11 @@ export function initShield({ manager }) {
       el('span', { class: 'field-label', text: t('boss.skills') }), skillsBox,
       el('span', { class: 'field-label', text: t('power.title') }), powersBox, addPower,
       el('span', { class: 'field-label', text: t('item.title') }), el('p', { class: 'field-hint', text: t('item.hint') }), inventoryBox, addItem,
+      el('span', { class: 'field-label', text: t('drop.title') }), el('p', { class: 'field-hint', text: t('drop.hint') }),
+      el('label', { class: 'sheet-field drop-fragments' }, el('span', { text: t('drop.fragments') }), fragments),
+      el('label', { class: 'sheet-field drop-fragments', title: t('drop.dragonFragmentsHint') }, el('span', { text: t('drop.dragonFragments') }), dragonFragments), dropsBox, dropPick,
       el('span', { class: 'field-label', text: t('boss.phase2Title') }), phaseBox,
+      budgetBox,
       note,
       el('div', { class: 'note-form-actions' }, cancel, save));
     // Cada valor vai para "editing" na hora em que é digitado: nada se perde se a aba
@@ -463,9 +610,11 @@ export function initShield({ manager }) {
         weaponType: weaponType.value,
         note: note.value,
       });
+      drawBudget();
     };
     form.addEventListener('input', sync);
     form.addEventListener('change', sync);
+    drawBudget();
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       sync();
@@ -494,6 +643,9 @@ export function initShield({ manager }) {
         powers: editing.powers.filter((power) => (power.name || '').trim() && ((power.notation || '').trim() || power.kind === 'buff')),
         category: editing.category || 'boss',
         inventory: editing.inventory.filter((item) => (item.name || '').trim()).map((item) => ({ ...item, name: item.name.trim() })),
+        drops: (editing.drops || []).slice(0, 10),
+        fragments: editing.category === 'npc' ? 0 : Math.min(9, Math.max(0, editing.fragments || 0)),
+        dragonFragments: editing.category === 'npc' ? 0 : Math.min(60, Math.max(0, editing.dragonFragments || 0)),
         note: editing.note.trim(),
       };
       bossTab = updated.category;
@@ -676,6 +828,81 @@ export function initShield({ manager }) {
     return section('shield.ambientTitle', el('p', { class: 'field-hint', text: t('shield.ambientHint') }), group);
   }
 
+  // ---------- Pressão Abissal e Eventos de Andar ----------
+  function pressureSection() {
+    const group = el('div', { class: 'segmented pressure-levels', role: 'group', 'aria-label': t('pressure.title') });
+    for (const entry of PRESSURE) {
+      const button = el('button', { type: 'button', 'aria-pressed': String(entry.level === pressure), 'data-level': String(entry.level),
+        text: `${entry.level} · ${entry.state}` });
+      button.addEventListener('click', async () => {
+        if (entry.level === pressure) {
+          return;
+        }
+        try {
+          await manager.invoke('SetPressure', entry.level);
+          pressureFeedback = '';
+        } catch (error) {
+          pressureFeedback = errorText(error);
+          render();
+        }
+      });
+      group.append(button);
+    }
+    const current = PRESSURE[pressure] || PRESSURE[0];
+    const facts = el('dl', { class: 'pressure-facts' },
+      el('dt', { text: t('pressure.signs') }), el('dd', { text: current.signs }),
+      el('dt', { text: t('pressure.effect') }), el('dd', { text: current.effect }),
+      el('dt', { text: t('pressure.public') }), el('dd', { text: current.public }));
+
+    // Teste de Evento de Andar.
+    const bonus = pressureEventBonus(pressure);
+    const rollButton = el('button', { class: 'room-button room-button-primary', type: 'button', text: t('floor.roll') });
+    rollButton.addEventListener('click', () => {
+      floorRoll = rollFloorEvent(pressure);
+      render();
+    });
+    const result = el('div', { class: 'floor-result', role: 'status' });
+    if (floorRoll) {
+      result.append(el('p', { text: t('floor.rolled', { d20: floorRoll.d20, bonus: floorRoll.bonus ? ` + ${floorRoll.bonus}` : '', total: floorRoll.total, target: EVENT_TARGET }) }));
+      if (floorRoll.event) {
+        const event = floorRoll.event;
+        result.append(el('div', { class: 'floor-event', 'data-kind': event.kind },
+          el('strong', { text: t('floor.event', { n: floorRoll.d30, name: event.name }) }),
+          el('span', { class: 'floor-event-kind', text: event.kind }),
+          el('p', { text: event.effect }),
+          el('small', { text: t('floor.pressure', { value: event.pressure }) })));
+      } else {
+        result.append(el('p', { class: 'field-hint', text: t('floor.none') }));
+      }
+    }
+    // Evento mais provável pelo tipo de andar (1d6).
+    const typeSelect = el('select', { 'aria-label': t('floor.type') },
+      el('option', { value: '', text: t('floor.type'), selected: floorType === '' }),
+      ...FLOOR_TYPES.map((floor, index) => el('option', { value: String(index), text: floor.floor, selected: String(index) === floorType })));
+    typeSelect.addEventListener('change', () => {
+      floorType = typeSelect.value;
+      floorTypeRoll = null;
+      render();
+    });
+    const typeButton = el('button', { class: 'room-button', type: 'button', text: t('floor.typeRoll') });
+    typeButton.disabled = floorType === '';
+    typeButton.addEventListener('click', () => {
+      floorTypeRoll = rollFloorType(Number(floorType));
+      render();
+    });
+    return section('pressure.title',
+      el('p', { class: 'field-hint', text: t('pressure.hint') }),
+      group,
+      facts,
+      pressureFeedback ? el('p', { class: 'room-feedback', text: pressureFeedback }) : '',
+      el('h4', { class: 'shield-subtitle', text: t('floor.title') }),
+      el('p', { class: 'field-hint', text: t('floor.hint', { target: EVENT_TARGET, bonus }) }),
+      el('div', { class: 'shield-row' }, rollButton),
+      result,
+      el('div', { class: 'shield-row' }, typeSelect, typeButton,
+        floorTypeRoll ? el('span', { class: 'floor-type-result', text: t('floor.typeResult', { d6: floorTypeRoll.d6, text: floorTypeRoll.text }) }) : ''));
+  }
+
   // ---------- notas secretas ----------
   function notesSection() {
     const area = el('textarea', { class: 'shield-notes', rows: 8, maxLength: 6000, value: notesText, placeholder: t('shield.notesPlaceholder'), 'aria-label': t('shield.notesTitle'), disabled: !notesLoaded });
@@ -712,7 +939,7 @@ export function initShield({ manager }) {
     // Não redesenha enquanto o mestre digita nas notas secretas. O formulário do chefe é
     // reaproveitado (o mesmo elemento), então pode redesenhar sem perder nada.
     const focused = document.activeElement;
-    if (focused && view.contains(focused) && (focused.classList.contains('shield-notes') || bossFormElement?.contains(focused) || presetFormElement?.contains(focused))) {
+    if (focused && view.contains(focused) && (focused.classList.contains('shield-notes') || bossFormElement?.contains(focused) || presetFormElement?.contains(focused) || forgeElement?.contains(focused))) {
       return;
     }
     view.replaceChildren(
@@ -721,16 +948,212 @@ export function initShield({ manager }) {
         el('h2', { id: 'shield-title', text: t('shield.title') }))),
       blindSection(),
       ambientSection(),
+      pressureSection(),
       timesSection(),
       bossSection(),
       presetSection() || '',
+      forgeSection(),
+      referenceSection(),
       notesSection());
+  }
+
+  // ---------- Forja de itens ----------
+  // Monta arma (família e arma do livro), armadura (família e parte do corpo) ou acessório
+  // (parte do corpo e tipo), com raridade e passivas; ou aleatoriza. Depois dá a um jogador,
+  // põe no baú, guarda (para virar drop de chefe) ou usa um item pronto do livro.
+  function forgeSection() {
+    const choose = (options, value, label, change) => {
+      const element = el('select', { 'aria-label': label, title: label }, ...options.map(([id, text]) => el('option', { value: id, text, selected: id === value })));
+      element.addEventListener('change', () => change(element.value));
+      return element;
+    };
+    const redraw = () => {
+      const old = forgeElement;
+      old?.replaceWith(forgeSection());
+    };
+    const kinds = el('div', { class: 'segmented', role: 'group', 'aria-label': t('forge.kind') }, ...['weapon', 'armor', 'accessory', 'named', 'book'].map((id) => {
+      const button = el('button', { type: 'button', 'aria-pressed': String(forge.kind === id) }, icon({ weapon: 'sword', armor: 'armor', accessory: 'ring', named: 'crown', book: 'scroll' }[id]),
+        el('span', { text: t(`forge.kind.${id}`) }));
+      button.addEventListener('click', () => { forge.kind = id; forge.slot = ''; redraw(); });
+      return button;
+    }));
+    const pickers = el('div', { class: 'forge-pickers' });
+    const rarity = el('input', { type: 'number', min: 1, max: MAX_RARITY, value: String(forge.rarity), 'aria-label': t('item.rarity') });
+    const tier = el('small', { class: 'item-tier', text: tierLabel(forge.rarity) });
+    rarity.addEventListener('input', () => { forge.rarity = Math.min(MAX_RARITY, Math.max(1, Number.parseInt(rarity.value, 10) || 1)); tier.textContent = tierLabel(forge.rarity); });
+    const keep = el('input', { type: 'checkbox', checked: forge.keepRarity });
+    keep.addEventListener('change', () => { forge.keepRarity = keep.checked; });
+    const build = el('button', { type: 'button', class: 'room-button', text: t('forge.build') });
+    const random = el('button', { type: 'button', class: 'room-button room-button-primary' }, icon('dice'), el('span', { text: t('forge.random') }));
+    if (forge.kind === 'weapon') {
+      const family = WEAPON_FAMILIES.find((candidate) => candidate.family === forge.family) || WEAPON_FAMILIES[0];
+      pickers.append(
+        choose(WEAPON_FAMILIES.map((candidate) => [candidate.family, `${candidate.family} — ${candidate.passiveName}`]), family.family, t('forge.weaponFamily'), (value) => { forge.family = value; forge.weapon = ''; redraw(); }),
+        choose(family.weapons.map(([name, dice, , attributeText]) => [name, `${name} · ${dice} · ${attributeText}`]), forge.weapon || family.weapons[0]?.[0], t('forge.weapon'), (value) => { forge.weapon = value; }));
+      build.addEventListener('click', () => {
+        forge.draft = weaponItem(family.family, forge.weapon || family.weapons[0]?.[0], forge.rarity, { named: forge.named });
+        redraw();
+      });
+    } else if (forge.kind === 'armor') {
+      pickers.append(
+        choose([['', t('forge.anySlot')], ...ARMOR_SLOTS.map((id) => [id, t(`slot.${id}`)])], forge.slot, t('forge.slot'), (value) => { forge.slot = value; }),
+        choose(ARMOR_FAMILIES.map((family) => [family.id, `${family.name} (${t(`weight.${family.weight}`)})`]), forge.armor, t('forge.family'), (value) => { forge.armor = value; }));
+      build.addEventListener('click', () => {
+        forge.draft = { ...baseItem(), ...armorPiece(forge.armor, forge.slot || 'torso', forge.rarity) };
+        redraw();
+      });
+    } else if (forge.kind === 'accessory') {
+      const slot = ACCESSORY_SLOTS.includes(forge.slot) ? forge.slot : 'ring';
+      pickers.append(
+        choose([['', t('forge.anySlot')], ...ACCESSORY_SLOTS.map((id) => [id, t(`slot.${id}`)])], forge.slot, t('forge.slot'), (value) => { forge.slot = value; forge.type = ''; redraw(); }),
+        forge.slot ? choose(ACCESSORY_TYPES[slot].map(([name, note]) => [name, `${name} — ${note}`]), forge.type || ACCESSORY_TYPES[slot][0][0], t('forge.type'), (value) => { forge.type = value; }) : null);
+      build.addEventListener('click', () => {
+        forge.draft = accessoryItem(slot, forge.type || ACCESSORY_TYPES[slot][0][0], forge.rarity);
+        redraw();
+      });
+    } else if (forge.kind === 'named') {
+      // Armas prontas do Livro do Mestre: assinatura dos dragões e armas de fogo extraordinárias.
+      const groups = el('div', { class: 'segmented', role: 'group', 'aria-label': t('named.group') }, ...['dragon', 'firearm', 'yggdrasil'].map((id) => {
+        const button = el('button', { type: 'button', 'aria-pressed': String(forge.namedGroup === id) },
+          el('span', { text: `${t(`named.group.${id}`)} · ${NAMED_WEAPONS.filter((entry) => entry.group === id).length}` }));
+        button.addEventListener('click', () => { forge.namedGroup = id; redraw(); });
+        return button;
+      }));
+      const dragonName = (n) => DRAGONS.find((dragon) => dragon.n === n)?.title || '';
+      const cards = el('ul', { class: 'named-list' }, ...NAMED_WEAPONS.filter((entry) => entry.group === forge.namedGroup).map((entry) => {
+        const take = el('button', { type: 'button', class: 'room-button room-button-primary', text: t('named.take') });
+        take.addEventListener('click', () => { forge.draft = namedItem(entry); forge.feedback = ''; redraw(); });
+        const owner = entry.group === 'dragon' ? t('named.wieldedBy', { name: dragonName(entry.dragon) })
+          : entry.group === 'yggdrasil' ? t('named.piece', { n: entry.piece })
+            : entry.owner ? t('named.ownedBy', { name: entry.owner }) : t('named.free');
+        const item = entry.item;
+        const meta = entry.group === 'yggdrasil'
+          ? [entry.type, entry.notation ? t('named.baseDamage', { notation: entry.notation, n: entry.average }) : ''].filter(Boolean).join(' · ')
+          : entry.notation ? `${entry.type} · ${entry.notation} (${t('named.average', { n: entry.average })})`
+          : item.category === 'armor' ? `${entry.type} · ${t('named.resist', { physical: item.resistPhysical, magic: item.resistMagic, pierce: item.resistPierce })}`
+            : entry.type;
+        const auto = item.traits.flatMap((trait) => trait.fx || []).length;
+        return el('li', { class: 'named-card' },
+          el('div', { class: 'named-head' }, el('strong', { text: entry.name }), el('span', { class: 'named-rarity', text: entry.rarity ? `R${entry.rarity}` : t('named.grows') })),
+          el('small', { class: 'named-meta', text: meta }),
+          el('p', { class: 'named-effect', text: entry.effect }),
+          auto ? el('small', { class: 'named-auto', text: t('named.auto', { list: fxSummary(item.traits) }) }) : null,
+          entry.limit ? el('p', { class: 'named-limit', text: `☠ ${entry.limit}` }) : null,
+          el('div', { class: 'named-foot' }, el('small', { text: owner }), take));
+      }));
+      pickers.append(el('div', { class: 'named-box' }, el('p', { class: 'field-hint', text: t(`named.hint.${forge.namedGroup}`) }), groups, cards));
+    } else {
+      // Itens do livro (poções, granadas, remédios, armas, armaduras, acessórios).
+      const entries = [];
+      const book = el('select', { 'aria-label': t('item.catalog') }, el('option', { value: '', text: t('item.catalog') }),
+        ...bookItemCatalog().map((group) => el('optgroup', { label: group.label }, ...group.items.map((entry) => {
+          entries.push(entry);
+          return el('option', { value: String(entries.length - 1), text: entry.label || entry.name });
+        }))));
+      book.addEventListener('change', () => {
+        const entry = entries[Number(book.value)];
+        if (entry) {
+          forge.draft = { ...baseItem(), ...structuredClone(entry.item), name: entry.name.slice(0, 30), quantity: 1 };
+          redraw();
+        }
+      });
+      pickers.append(book);
+    }
+    random.addEventListener('click', () => {
+      forge.draft = randomItem({ kind: forge.kind === 'book' ? 'weapon' : forge.kind, slot: forge.slot, rarity: forge.keepRarity ? forge.rarity : null });
+      forge.rarity = forge.draft.rarity;
+      forge.feedback = '';
+      redraw();
+    });
+    const fixed = forge.kind === 'book' || forge.kind === 'named';
+    const named = el('input', { type: 'checkbox', checked: forge.named });
+    named.addEventListener('change', () => { forge.named = named.checked; });
+    const head = el('div', { class: 'forge-head' }, kinds, pickers,
+      fixed ? null : el('label', { class: 'weapon-rarity' }, el('span', { text: t('item.rarityShort') }), rarity, tier),
+      fixed ? null : el('label', { class: 'power-check', title: t('forge.keepRarityHint') }, keep, el('span', { text: t('forge.keepRarity') })),
+      forge.kind === 'weapon' ? el('label', { class: 'power-check', title: t('forge.namedHint') }, named, el('span', { text: t('forge.named') })) : null,
+      el('div', { class: 'forge-buttons' }, fixed ? null : build, fixed ? null : random));
+
+    // O item montado: o mesmo editor do inventário (nome, raridade, passivas, maldições...).
+    const draftBox = el('div', { class: 'forge-draft' });
+    if (forge.draft) {
+      const draft = forge.draft;
+      draftBox.append(itemRow(draft, { kinds: ['weapon', 'armor', 'accessory', 'potion', 'consumable', 'remedy', 'other'], redraw,
+        onRemove: () => { forge.draft = null; redraw(); } }));
+      const players = (room?.players || []).filter((player) => !player.isMaster && !player.isSpectator);
+      const who = el('select', { 'aria-label': t('forge.giveTo'), disabled: !players.length },
+        ...(players.length ? players.map((player) => el('option', { value: player.id, text: player.characterName || player.name, selected: player.id === forge.give }))
+          : [el('option', { value: '', text: t('shield.noPlayers') })]));
+      who.addEventListener('change', () => { forge.give = who.value; });
+      const give = el('button', { type: 'button', class: 'room-button room-button-primary', text: t('forge.give'), disabled: !players.length });
+      give.addEventListener('click', async () => {
+        try {
+          await manager.invoke('GiveItemTo', who.value, draft);
+          forge.feedback = t('forge.given', { name: draft.name });
+        } catch (error) {
+          forge.feedback = errorText(error, 'combat.failed');
+        }
+        redraw();
+      });
+      const chest = el('button', { type: 'button', class: 'room-button', text: t('forge.toChest') });
+      chest.addEventListener('click', async () => {
+        try {
+          await manager.invoke('AddChestItem', draft);
+          forge.feedback = t('forge.chested', { name: draft.name });
+        } catch (error) {
+          forge.feedback = errorText(error, 'combat.failed');
+        }
+        redraw();
+      });
+      const store = el('button', { type: 'button', class: 'room-button', text: t('forge.save'), disabled: forge.saved.length >= MAX_FORGE });
+      store.addEventListener('click', () => {
+        if (!draft.name.trim()) {
+          forge.feedback = t('forge.needName');
+        } else {
+          forge.saved.unshift(structuredClone(draft));
+          saveForge(forge.saved);
+          forge.feedback = t('forge.saved', { name: draft.name });
+        }
+        redraw();
+      });
+      draftBox.append(el('div', { class: 'forge-actions' }, who, give, chest, store));
+    }
+    const feedback = el('p', { class: 'field-hint', role: 'status', text: forge.feedback });
+    // Guardados: viram drop no formulário do chefe; dá para abrir de novo ou apagar.
+    const saved = el('ul', { class: 'drop-list forge-saved' }, ...forge.saved.map((item, index) => {
+      const open = el('button', { type: 'button', class: 'text-button', text: t('forge.open') });
+      open.addEventListener('click', () => { forge.draft = structuredClone(item); forge.draft.id = crypto.randomUUID().replaceAll('-', ''); redraw(); });
+      const remove = el('button', { type: 'button', class: 'text-button', text: '×', 'aria-label': t('drop.remove') });
+      remove.addEventListener('click', () => { forge.saved.splice(index, 1); saveForge(forge.saved); redraw(); });
+      return el('li', { class: 'drop-row', title: traitSummary(item) }, el('span', { text: itemLine(item) }), open, remove);
+    }));
+    forgeElement = section('forge.title', el('p', { class: 'field-hint', text: t('forge.hint') }), head, draftBox, feedback,
+      forge.saved.length ? el('details', { class: 'forge-saved-fold' }, el('summary', { text: t('forge.savedTitle', { count: forge.saved.length }) }), saved) : null);
+    forgeElement.classList.add('forge-card');
+    return forgeElement;
+  }
+
+  // Consulta rápida do livro: Ranks de Missão (pagamento) e Graus de Bênção e Maldição.
+  function referenceSection() {
+    const table = (head, rows) => el('table', { class: 'reference-table' },
+      el('thead', {}, el('tr', {}, ...head.map((text) => el('th', { text })))),
+      el('tbody', {}, ...rows.map((cells) => el('tr', {}, ...cells.map((text) => el('td', { text }))))));
+    const ranks = el('details', { class: 'reference-block' }, el('summary', { text: t('reference.ranks') }),
+      table([t('reference.rank'), t('reference.reading'), t('reference.pay')], MISSION_RANKS.map((row) => [row.rank, row.reading, row.pay])));
+    const grades = el('details', { class: 'reference-block' }, el('summary', { text: t('reference.grades') }),
+      el('p', { class: 'field-hint', text: t('reference.gradesHint') }),
+      table([t('reference.grade'), t('reference.effect'), t('reference.damage'), t('reference.duration'), t('reference.price')],
+        MARK_GRADES.map((row) => [`${row.grade} · ${row.name}`, row.bonus, row.damage, row.duration, row.price])));
+    return section('reference.title', ranks, grades);
   }
 
   window.addEventListener('room-state', (event) => {
     const next = event.detail || {};
     const wasMaster = Boolean(room?.isMaster);
     room = next.code ? next : null;
+    if (typeof next.pressure === 'number') {
+      pressure = next.pressure;
+    }
     if (next.code !== roomCode || (room?.isMaster && !wasMaster)) {
       roomCode = next.code || '';
       notesText = '';
@@ -748,6 +1171,10 @@ export function initShield({ manager }) {
         }
       }
     }
+    render();
+  });
+  window.addEventListener('room-pressure', (event) => {
+    pressure = Number(event.detail) || 0;
     render();
   });
   window.addEventListener('room-ambient', (event) => {

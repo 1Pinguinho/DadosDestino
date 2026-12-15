@@ -76,7 +76,8 @@ public static class AccountEndpoints
             {
                 return Error("INVALID_SHEET");
             }
-            var saved = store.SaveSheets(account.Id, document);
+            // Em combate, as mãos só mudam pela troca de arma da mesa (gasta a Ação Simples).
+            var saved = store.SaveSheets(account.Id, document, keepHands: TableHub.InCombat(account.Id));
             await TableHub.NotifyAccountChanged(context.RequestServices.GetRequiredService<IHubContext<TableHub>>(), account.Id);
             return Results.Json(saved, AccountStore.Json);
         });

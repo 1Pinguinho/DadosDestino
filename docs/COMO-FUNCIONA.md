@@ -18,6 +18,7 @@ DadosDestino/
 │   │   ├── reactions.js       reações que flutuam nas mesas
 │   │   ├── account.js         conta: entrar, criar, foto, exportar e importar fichas
 │   │   ├── sheet.js           a ficha do personagem
+│   │   ├── inventory.js       inventário visual: boneco, mãos, mochila, arrastar e comparar
 │   │   ├── notes.js           notas da mesa
 │   │   ├── rollkind.js        tipo da rolagem (dano, magia, poção)
 │   │   ├── combat.js          faixa de combate (abaixo das mesas): turnos, alvo pela mesa, destaques, controles do mestre

@@ -270,6 +270,7 @@ public sealed partial class TableHub : Hub
                         .Select(entry => new ChestItem { Item = entry.Item.Normalized(), From = Sheet.Clean(entry.From, 40) })
                         .Where(entry => entry.Item.Name.Length > 0 && entry.Item.Quantity > 0).ToList(),
                     ChestOpen = saved.ChestOpen,
+                    Pressure = Math.Clamp(saved.Pressure, 0, MaxPressure),
                 });
             }
         }
@@ -410,6 +411,7 @@ public sealed partial class TableHub : Hub
             DefenseSeconds = room.DefenseSeconds,
             Chest = room.Chest.Select(entry => new ChestEntry { Item = entry.Item, From = entry.From }).ToList(),
             ChestOpen = room.ChestOpen,
+            Pressure = room.Pressure,
         });
     }
 
@@ -1116,7 +1118,8 @@ public sealed partial class TableHub : Hub
             ViewOf(room, viewer.IsMaster),
             room.BlindRequests.Where(pair => pair.Value.PlayerId == viewer.Id).Select(pair => pair.Value.View(pair.Key)).ToArray(),
             room.Ambient,
-            room.System);
+            room.System,
+            room.Pressure);
     }
 
     private static RoomPlayer ToRoomPlayer(PlayerState player, SharedRoll? lastRoll)
@@ -1225,8 +1228,11 @@ public sealed partial class TableHub : Hub
         public bool ChestOpen { get; set; }
         // O baú mudou dentro de uma ação do combate (vai junto na próxima atualização).
         public bool ChestDirty { get; set; }
+        public bool RosterDirty { get; set; }
         public string MasterNotes { get; set; } = string.Empty;
         public string Ambient { get; set; } = string.Empty;
+        // Pressão Abissal do andar (0 Estável a 5 Crítico). Todos veem; o mestre muda.
+        public int Pressure { get; set; }
         public string System { get; set; } = "abismo";
         // Testes às cegas pedidos pelo mestre e ainda não rolados (id → pedido).
         public Dictionary<string, BlindRequestState> BlindRequests { get; } = new(StringComparer.Ordinal);

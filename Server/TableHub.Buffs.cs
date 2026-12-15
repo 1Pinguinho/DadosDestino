@@ -17,6 +17,9 @@ public sealed partial class TableHub
         public int Bonus { get; init; }
         public int Damage { get; init; }
         public int Actions { get; init; }
+        // Imbuimento: dado a mais no dano dos ataques de arma (e de qual elemento).
+        public string Dice { get; init; } = string.Empty;
+        public string Element { get; init; } = string.Empty;
         public int TurnsLeft { get; set; }
         // Recebeu na própria vez: essa vez não conta.
         public bool Fresh { get; set; }
@@ -28,6 +31,18 @@ public sealed partial class TableHub
     private static int DamageBuff(Fighter fighter) => fighter.Buffs.Sum(buff => buff.Damage);
 
     private static int ExtraActions(Fighter fighter) => fighter.Buffs.Sum(buff => buff.Actions);
+
+    // Dados de imbuimento ativos (um por buff), para somar no dano de um ataque de arma.
+    private static string ImbueDice(Fighter fighter) =>
+        string.Concat(fighter.Buffs.Where(buff => buff.Dice.Length > 0).Select(buff => "+" + buff.Dice));
+
+    // Ataque de arma (recebe o imbuimento): arma do chefe, arma do inventário e técnicas
+    // físicas ou de perfuração. Magia pura e consumível (granada, faca de arremesso) não.
+    private static bool IsWeaponAttack(Power? power, bool weapon) =>
+        weapon || (power is not null && (power.ItemId is not null ? !power.ItemConsumes : power.Kind is "physical" or "pierce"));
+
+    private static string WithImbue(Fighter fighter, string notation, Power? power, bool weapon) =>
+        IsWeaponAttack(power, weapon) && ImbueDice(fighter) is { Length: > 0 } extra && notation.Length + extra.Length <= 80 ? notation + extra : notation;
 
     // Fim da vez de quem tem buffs: conta um turno.
     private static void TickBuffs(Fighter fighter)
@@ -65,6 +80,8 @@ public sealed partial class TableHub
                 Bonus = power.BuffBonus,
                 Damage = power.BuffDamage,
                 Actions = extra,
+                Dice = power.BuffDice,
+                Element = power.BuffElement,
                 TurnsLeft = power.BuffTurns,
                 Fresh = fighter == combat.Current,
             });
@@ -142,4 +159,4 @@ public sealed partial class TableHub
     }
 }
 
-public sealed record BuffView(string Name, string Skill, int Bonus, int Damage, int Actions, int TurnsLeft);
+public sealed record BuffView(string Name, string Skill, int Bonus, int Damage, int Actions, int TurnsLeft, string Dice = "", string Element = "");

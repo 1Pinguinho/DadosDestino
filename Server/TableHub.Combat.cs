@@ -89,8 +89,8 @@ public sealed partial class TableHub
             Id = Guid.NewGuid().ToString("N")[..12],
             Name = name,
             IsBoss = true,
-            HpMax = Math.Clamp(request.Hp, 1, Sheet.MaxStatus),
-            Hp = Math.Clamp(request.Hp, 1, Sheet.MaxStatus),
+            HpMax = Math.Clamp(request.Hp, 1, BossTemplate.MaxBossStatus),
+            Hp = Math.Clamp(request.Hp, 1, BossTemplate.MaxBossStatus),
             ReflexBonus = Math.Clamp(request.ReflexBonus, -99, 99),
             Resist = new Resistances
             {
@@ -134,6 +134,8 @@ public sealed partial class TableHub
             // tirou 1 por último (o último é quem tem a menor iniciativa).
             .OrderBy(fighter => fighter.InitiativeNatural == 20 ? 0 : fighter.InitiativeNatural == 1 ? 2 : 1)
             .ThenByDescending(fighter => fighter.Initiative ?? int.MinValue)
+            // Empate (livro): começa quem tem mais Agilidade. Chefes não têm atributo.
+            .ThenByDescending(fighter => TryAccount(room, fighter) is { } accountId ? AccountStore.Instance.ReadActive(accountId, sheet => sheet.AttributeTotal("agl")) : int.MinValue)
             .ThenBy(fighter => fighter.IsBoss)
             .ToList();
         combat.Phase = "turns";
@@ -295,6 +297,64 @@ public sealed partial class TableHub
         Advance(combat, room);
     }, allowMaster: true);
 
+    // Economia de ações (Livro do Jogador, seção 12): marca o Movimento ou a Ação Simples do
+    // turno e a Reação (que pode ser fora da vez). fighterId: quem (mestre ou dono); null = a vez.
+    public async Task UseAction(string kind, string? fighterId)
+    {
+        if (kind is not ("move" or "simple" or "reaction"))
+        {
+            throw new HubException("BAD_ACTION");
+        }
+        var (code, playerId) = CurrentSeat();
+        (CombatView? Public, CombatView? Master, string? MasterConnection) views;
+        lock (RoomsLock)
+        {
+            if (!Rooms.TryGetValue(code, out var room) || !room.Players.TryGetValue(playerId, out var actor)
+                || actor.ConnectionId != Context.ConnectionId)
+            {
+                throw new HubException("NOT_IN_ROOM");
+            }
+            var combat = room.Combat;
+            if (combat is null || combat.Phase != "turns" || combat.Paused)
+            {
+                throw new HubException("NO_COMBAT");
+            }
+            var fighter = fighterId is null ? combat.Current : FindFighter(combat, fighterId);
+            if (fighter is null || !Controls(actor, fighter) || fighter.Dead)
+            {
+                throw new HubException("NOT_YOUR_TURN");
+            }
+            // Movimento e Ação Simples: só na vez dele. Reação: a qualquer hora, se pronta.
+            if (kind != "reaction" && combat.Current != fighter)
+            {
+                throw new HubException("NOT_YOUR_TURN");
+            }
+            switch (kind)
+            {
+                case "move":
+                    fighter.MoveUsed = !fighter.MoveUsed;
+                    break;
+                case "simple":
+                    if (fighter.PotionUsed)
+                    {
+                        throw new HubException("POTION_USED");
+                    }
+                    fighter.PotionUsed = true;
+                    break;
+                default:
+                    if (fighter.ReactionCooldown > 0)
+                    {
+                        throw new HubException("NO_REACTION");
+                    }
+                    fighter.ReactionCooldown = 2;
+                    break;
+            }
+            combat.LastEvent = new CombatEvent("action-" + kind, fighter.Id, null, null);
+            views = CombatViews(room);
+        }
+        await SendCombat(hubContext.Clients, code, views);
+    }
+
     // ---------- rolagens do combate (chamado dentro do ShareRoll, com a sala travada) ----------
 
     private bool ApplyCombatRoll(RoomState room, PlayerState actor, RollPayload roll, string kind, List<string> changedAccounts)
@@ -338,7 +398,7 @@ public sealed partial class TableHub
                 var current = RequireTurn(combat!, actor, "act");
                 var weapon = current.MasterSide && roll.AbilityId == "weapon";
                 var preview = roll.AbilityId is not null && !weapon ? current.Powers.FirstOrDefault(candidate => candidate.Id == roll.AbilityId)
-                    ?? (actor.AccountId is { } accountId ? AccountStore.Instance.ReadActive(accountId, sheet => sheet.Powers.FirstOrDefault(candidate => candidate.Id == roll.AbilityId)) : null)
+                    ?? (actor.AccountId is { } accountId ? AccountStore.Instance.ReadActive(accountId, sheet => SheetPower(sheet, roll.AbilityId)) : null)
                     : null;
                 List<Fighter> areaTargets = new();
                 Fighter? target = null;
@@ -382,7 +442,7 @@ public sealed partial class TableHub
                 }
                 else if (roll.AbilityId is not null && !weapon)
                 {
-                    power = UsePower(room, combat!, current, actor, roll.AbilityId, changedAccounts);
+                    power = UsePower(room, combat!, current, actor, roll.AbilityId, changedAccounts, roll.ExtraEa);
                     if (!power.IsAttack)
                     {
                         throw new HubException("INVALID_ROLL");
@@ -454,6 +514,13 @@ public sealed partial class TableHub
                 {
                     // Dano fora do passo certo: só uma rolagem, sem efeito.
                     return false;
+                }
+                if (combat.DualDice is { } weaponDice)
+                {
+                    // Duas armas: 3/4 só do dano das armas; o imbuimento (dados do fim) fica inteiro.
+                    var dice = (roll.Dice ?? Array.Empty<RollDie>()).Where(die => die.Used).ToList();
+                    var imbue = dice.Count > weaponDice ? (int)Math.Floor(dice.Skip(weaponDice).Sum(die => die.Value)) : 0;
+                    total = Math.Max(0, total - imbue) * EquipRules.DualNum / EquipRules.DualDen + imbue;
                 }
                 ApplyAttackDamage(room, combat, combat.IsArea ? null : FindFighter(combat, combat.TargetId), total);
                 return true;
@@ -530,6 +597,28 @@ public sealed partial class TableHub
             }
         }
     }
+
+    // Habilidade da ficha ou item usável (id "item" + id do item), para ver antes de usar.
+    private static Power? SheetPower(Sheet sheet, string powerId) =>
+        powerId == DualId ? DualPower(sheet)
+        : powerId.StartsWith("item", StringComparison.Ordinal)
+            ? sheet.Items.FirstOrDefault(item => "item" + item.Id == powerId) is { Usable: true } item && (item.Category != "weapon" || EquipRules.Wielded(item))
+                ? ItemPowers(new[] { item }, sheet.SkillTest, sheet.Items).First() : null
+            : sheet.Powers.FirstOrDefault(candidate => candidate.Id == powerId);
+
+    // Ataque duplo (duas armas leves): um teste (o da arma da mão principal) e o dano das duas
+    // juntas; o servidor tira 1/4 só do dano das armas na hora do dano.
+    private static Power? DualPower(Sheet sheet) => EquipRules.DualPair(sheet.Items) is var (main, off)
+        ? new Power
+        {
+            Id = DualId,
+            Name = Sheet.Clean($"{main.Name} + {off.Name}", 60),
+            Kind = main.DamageType,
+            Notation = main.Notation + "+" + off.Notation,
+            Skill = AbismoRules.WeaponSkill(main.Form, main.Attribute, sheet.SkillTest),
+            StatusIds = main.StatusIds.Concat(off.StatusIds).Distinct().Take(6).ToList(),
+        }
+        : null;
 
     // ---------- regras ----------
 
@@ -634,6 +723,8 @@ public sealed partial class TableHub
                 continue;
             }
             fighter.PotionUsed = false;
+            fighter.MoveUsed = false;
+            fighter.ReactionCooldown = Math.Max(0, fighter.ReactionCooldown - 1);
             StartPowerTurn(fighter);
             fighter.ActionsLeft = Math.Max(1, fighter.Actions) + ExtraActions(fighter);
             // Lento: só 1 ação por turno.
@@ -779,6 +870,9 @@ public sealed partial class TableHub
     private static int HpOf(RoomState room, Fighter fighter) =>
         fighter.LocalHp ? fighter.Hp : TryAccount(room, fighter) is { } accountId ? AccountStore.Instance.Status(accountId)?.Hp ?? 0 : 0;
 
+    private static int MaxHpOf(RoomState room, Fighter fighter) =>
+        fighter.LocalHp ? fighter.HpMax : TryAccount(room, fighter) is { } accountId ? AccountStore.Instance.Status(accountId)?.HpMax ?? 0 : 0;
+
     private static bool IsDown(RoomState room, Fighter fighter) =>
         !fighter.LocalHp && TryAccount(room, fighter) is { } accountId
         && AccountStore.Instance.Status(accountId) is { HpMax: > 0 } status && status.Hp <= 0;
@@ -798,7 +892,7 @@ public sealed partial class TableHub
     private static int ResistanceOf(RoomState room, Fighter fighter, string type)
     {
         var resist = fighter.LocalHp ? fighter.Resist
-            : TryAccount(room, fighter) is { } accountId ? AccountStore.Instance.ReadActive(accountId, sheet => sheet.Resist) : null;
+            : TryAccount(room, fighter) is { } accountId ? AccountStore.Instance.ReadActive(accountId, sheet => sheet.TotalResist()) : null;
         return type switch
         {
             "magic" => resist?.Magic ?? 0,
@@ -819,6 +913,7 @@ public sealed partial class TableHub
         // aparecerem na mesa do chefe junto com o que aconteceu.
         SharedRoll[] pending;
         ChestView? chest = null;
+        RoomRoster? roster = null;
         lock (RoomsLock)
         {
             pending = Rooms.TryGetValue(code, out var room) ? room.PendingRolls.ToArray() : Array.Empty<SharedRoll>();
@@ -829,6 +924,16 @@ public sealed partial class TableHub
                 room.ChestDirty = false;
                 chest = ChestOf(room);
             }
+            // Fragmentos do drop: as fichas mudaram (a barra e a ficha aberta recarregam).
+            if (room is { RosterDirty: true })
+            {
+                room.RosterDirty = false;
+                roster = CreateRosterFor(code, room);
+            }
+        }
+        if (roster is not null)
+        {
+            await clients.Group(code).SendAsync("RoomUpdated", roster);
         }
         foreach (var roll in pending)
         {
@@ -897,7 +1002,13 @@ public sealed partial class TableHub
                 fighter.ChargingPowerId is { } charging ? fighter.Powers.FirstOrDefault(power => power.Id == charging)?.Name : null,
                 fighter.IsNpc,
                 fighter.Category,
-                fighter.Buffs.Select(buff => new BuffView(buff.Name, buff.Skill, buff.Bonus, buff.Damage, buff.Actions, buff.TurnsLeft)).ToArray());
+                fighter.Buffs.Select(buff => new BuffView(buff.Name, buff.Skill, buff.Bonus, buff.Damage, buff.Actions, buff.TurnsLeft, buff.Dice, buff.Element)).ToArray(),
+                fighter.ActionsLeft,
+                Math.Max(1, fighter.Actions) + ExtraActions(fighter),
+                fighter.MoveUsed,
+                fighter.ReactionCooldown == 0,
+                fighter.LocalHp ? fighter.Resist : player?.AccountId is { } resistId ? AccountStore.Instance.ReadActive(resistId, sheet => sheet.TotalResist()) : null,
+                fighter.RaceUsed.Count > 0 ? fighter.RaceUsed.ToArray() : null);
         }).ToArray();
         return new CombatView(
             combat.Phase,
@@ -1024,6 +1135,12 @@ public sealed partial class TableHub
                 if (value is not null)
                 {
                     AddLog(value);
+                    // O que aconteceu por causa deste evento (ex.: Fragmentos do chefe que caiu) vem depois dele.
+                    foreach (var note in PendingNotes)
+                    {
+                        AddLog(note);
+                    }
+                    PendingNotes.Clear();
                 }
             }
         }
@@ -1041,6 +1158,9 @@ public sealed partial class TableHub
         public int PendingTauntTurns { get; set; } = 1;
         public string? AbilityName { get; set; }
         public string? AbilityNotation { get; set; }
+        // Ataque duplo: quantos dados do começo da rolagem de dano são das armas (o resto é
+        // imbuimento, que fica inteiro). null = ataque normal.
+        public int? DualDice { get; set; }
         public string? CounterId { get; set; }
         // Teste que o alvo rola contra (null = Reflexos), vindo da habilidade usada.
         public string? DefenseSkill { get; set; }
@@ -1072,6 +1192,7 @@ public sealed partial class TableHub
             var copy = (CombatState)MemberwiseClone();
             copy.Fighters = Fighters.Select(fighter => fighter.Clone()).ToList();
             copy.Log = Log.ToList();
+            copy.PendingNotes = PendingNotes.ToList();
             copy.Names = new Dictionary<string, string>(Names, StringComparer.Ordinal);
             copy.LastTicks = LastTicks.ToList();
             copy.PendingStatusIds = PendingStatusIds.ToList();
@@ -1080,6 +1201,12 @@ public sealed partial class TableHub
             copy.ChangedAccounts = new HashSet<string>(StringComparer.Ordinal);
             return copy;
         }
+
+        // Só no registro, sem trocar o último evento (ex.: drop de Fragmento junto com o dano).
+        public void Note(CombatEvent value) => AddLog(value);
+
+        // Linha do registro que entra logo depois do próximo evento.
+        public List<CombatEvent> PendingNotes { get; private set; } = new();
 
         // O mesmo evento atualizado (ex.: dano e depois o status) troca a última linha.
         private void AddLog(CombatEvent value)
@@ -1110,6 +1237,7 @@ public sealed partial class TableHub
             PendingTauntTurns = 1;
             AbilityName = null;
             AbilityNotation = null;
+            DualDice = null;
             CounterId = null;
             FixedDamage = null;
             DefenseSkill = null;
@@ -1150,6 +1278,12 @@ public sealed partial class TableHub
         // Inventário do modelo (o que sobrar cai no baú quando ele é derrotado).
         public List<InventoryItem> Inventory { get; set; } = new();
         public bool LootDropped { get; set; }
+        // Recompensa ao cair (do modelo do Escudo ou posta pelo mestre no combate).
+        public List<InventoryItem> Drops { get; set; } = new();
+        public int Fragments { get; set; }
+        public int DragonFragments { get; set; }
+        // Passivas da raça usadas neste combate (índice na lista da raça).
+        public HashSet<int> RaceUsed { get; private set; } = new();
         public int ItemsLeft(string itemId) => Math.Max(0, ItemStock.GetValueOrDefault(itemId) - ItemsUsed.GetValueOrDefault(itemId));
         // Summon: de quem é (lutador e, se for de jogador, o jogador), tipo, rodadas que
         // faltam (Invocação), rodada em que nasceu (só ataca a partir da próxima), bônus de
@@ -1198,7 +1332,13 @@ public sealed partial class TableHub
         public Dictionary<string, int> PowerTotalUses { get; private set; } = new(StringComparer.Ordinal);
         public bool Auto { get; set; }
         public string Targeting { get; set; } = "random";
+        // Ação Simples do turno (poção, remédio, sacar, interagir): uma por turno.
         public bool PotionUsed { get; set; }
+        // Movimento do turno (só marca; a distância é da ficha).
+        public bool MoveUsed { get; set; }
+        // Reação: uma a cada dois turnos próprios. Usada, fica 2; cada turno dele tira 1;
+        // em 0 está disponível (fica fora o turno seguinte e volta no outro).
+        public int ReactionCooldown { get; set; }
         public int Chances { get; set; } = 3;
         public bool LastChance { get; set; }
         public bool Dead { get; set; }
@@ -1218,10 +1358,11 @@ public sealed partial class TableHub
             var copy = (Fighter)MemberwiseClone();
             copy.ItemStock = new Dictionary<string, int>(ItemStock, StringComparer.Ordinal);
             copy.ItemsUsed = new Dictionary<string, int>(ItemsUsed, StringComparer.Ordinal);
+            copy.RaceUsed = new HashSet<int>(RaceUsed);
             copy.Buffs = Buffs.Select(buff => new ActiveBuff
             {
                 PowerId = buff.PowerId, Name = buff.Name, Skill = buff.Skill, Bonus = buff.Bonus, Damage = buff.Damage,
-                Actions = buff.Actions, TurnsLeft = buff.TurnsLeft, Fresh = buff.Fresh,
+                Actions = buff.Actions, TurnsLeft = buff.TurnsLeft, Fresh = buff.Fresh, Dice = buff.Dice, Element = buff.Element,
             }).ToList();
             copy.DamageFrom = new Dictionary<string, int>(DamageFrom, StringComparer.Ordinal);
             copy.PowerTotalUses = new Dictionary<string, int>(PowerTotalUses, StringComparer.Ordinal);
@@ -1263,6 +1404,9 @@ public sealed record CombatEvent(string Type, string? ActorId, string? TargetId,
     public IReadOnlyList<string>? ImmuneIds { get; init; }
     // Área: quanto do dano o alvo levou (1, 0,5 ou 0,25).
     public double? Fraction { get; init; }
+    // Ferimento grave (Livro do Jogador, seção 18): metade da vida num golpe, crítico que
+    // derruba ou a vida em -10 ou menos. O mestre escolhe a sequela.
+    public IReadOnlyList<string>? Wounds { get; init; }
     // Desfazer: o que foi desfeito.
     public CombatEvent? Undone { get; init; }
 }
@@ -1275,7 +1419,8 @@ public sealed record AreaTargetView(string Id, double? Fraction, int? Defense);
 public sealed record FighterView(string Id, string? PlayerId, string Name, bool IsBoss, int? Initiative, int Hp, int HpMax,
     bool Down, bool Defeated, int Chances, bool LastChance, bool Dead, int? Dt, bool PotionUsed, int Reflex, int Medicine,
     IReadOnlyList<StatusView> Statuses, IReadOnlyDictionary<string, int> PowerUses, IReadOnlyDictionary<string, int> PowerCooldowns, BossView? Boss,
-    string? TauntedById, int TauntTurns, SummonView? Summon, int Phase, string? Charging, bool IsNpc, string Category, IReadOnlyList<BuffView> Buffs);
+    string? TauntedById, int TauntTurns, SummonView? Summon, int Phase, string? Charging, bool IsNpc, string Category, IReadOnlyList<BuffView> Buffs,
+    int ActionsLeft, int ActionsMax, bool MoveUsed, bool ReactionReady, Resistances? Resist, IReadOnlyList<int>? RaceUsed = null);
 
 public sealed record SummonView(string? OwnerId, string Type, int? RoundsLeft, int Ea, int EaMax);
 

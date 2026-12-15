@@ -23,20 +23,48 @@ public sealed partial class TableHub
 
     // ---------- ataque, defesa e dano (jogadores e chefes) ----------
 
+    // Quantos dados uma rolagem tem (ex.: "3d6+23+2d8+5" = 5).
+    private static int DiceCount(string notation) =>
+        DiceTerm.Matches(notation ?? string.Empty).Where(match => match.Groups[3].Success)
+            .Sum(match => match.Groups[2].Length > 0 && int.TryParse(match.Groups[2].Value, out var count) ? count : 1);
+
     private static void StartAttack(RoomState room, CombatState combat, Fighter current, Fighter target, string type, List<string> statusIds,
         Power? power, bool weapon, int total, int? natural)
     {
         combat.AbilityName = null;
         combat.AbilityNotation = null;
+        combat.DualDice = null;
         combat.FixedDamage = null;
         combat.PendingTauntTurns = 1;
         if (power is not null)
         {
             type = power.Kind;
             statusIds = power.StatusIds.ToList();
+            var owner = current.MasterSide ? null : TryAccount(room, current);
+            // Passiva "Marca"/"Golpe" da arma (das duas, no ataque duplo): role 1d20; com o valor
+            // ou mais, o status entra junto.
+            var dual = power.Id == DualId;
+            if ((power.ItemId is not null || dual) && owner is not null
+                && AccountStore.Instance.ReadActive(owner, sheet => (dual ? EquipRules.DualPair(sheet.Items) is var (main, off) ? new[] { main, off } : Array.Empty<InventoryItem>()
+                    : sheet.Items.Where(item => item.Id == power.ItemId)).SelectMany(item => item.Traits).SelectMany(trait => trait.Fx).Where(fx => fx.T == "onhit").ToList()) is { } onHit)
+            {
+                foreach (var fx in onHit.Where(fx => !statusIds.Contains(fx.K) && Random.Shared.Next(1, 21) >= fx.V))
+                {
+                    statusIds.Add(fx.K);
+                }
+            }
             combat.PendingTauntTurns = power.TauntTurns;
             combat.AbilityName = power.Name;
             combat.AbilityNotation = power.Notation;
+            if (dual)
+            {
+                combat.DualDice = DiceCount(power.Notation);
+            }
+            else if (power is { ItemId: null, Kind: "magic" } && owner is not null)
+            {
+                // Magia com foco empunhado: metade do bônus de raridade do foco.
+                combat.AbilityNotation = AccountStore.Instance.ReadActive(owner, sheet => EquipRules.FocusNotation(power.Notation, sheet.Items)) ?? power.Notation;
+            }
         }
         else if (weapon)
         {
@@ -47,8 +75,16 @@ public sealed partial class TableHub
             // Arma: rola o dado de dano dela (como as habilidades).
             combat.AbilityNotation = current.WeaponDice.Length > 0 ? current.WeaponDice : "0";
         }
+        if (combat.AbilityNotation is { } rolled)
+        {
+            combat.AbilityNotation = WithImbue(current, rolled, power, weapon);
+        }
         // Buff de perícia: entra no total do ataque.
-        total += SkillBuff(current, power?.Skill ?? (type switch { "magic" => "magia", "pierce" => "pontaria", _ => "luta" }))
+        // Sem habilidade: a perícia sai do tipo (físico usa a melhor das duas Lutas de quem ataca).
+        Func<string, int> test = TryAccount(room, current) is { } attackerAccount
+            ? id => AccountStore.Instance.ReadActive(attackerAccount, sheet => sheet.SkillTest(id))
+            : id => current.Skills.GetValueOrDefault(id);
+        total += SkillBuff(current, power?.Skill ?? AbismoRules.AttackSkill(type, test))
             + AttackCondition(current, target);
         combat.TargetId = target.Id;
         combat.AttackType = type;
@@ -91,7 +127,11 @@ public sealed partial class TableHub
         total += SkillBuff(current, power.Skill) + AttackCondition(current, null);
         combat.ResetAction();
         combat.AbilityName = power.Name;
-        combat.AbilityNotation = power.Notation;
+        // Área: o imbuimento entra uma vez só (o dano é rolado uma vez para todos).
+        var notation = power is { ItemId: null, Kind: "magic" } && !current.MasterSide && TryAccount(room, current) is { } caster
+            ? AccountStore.Instance.ReadActive(caster, sheet => EquipRules.FocusNotation(power.Notation, sheet.Items)) ?? power.Notation
+            : power.Notation;
+        combat.AbilityNotation = WithImbue(current, notation, power, false);
         combat.AttackType = power.Kind;
         combat.DefenseSkill = power.DefenseSkill;
         combat.PendingStatusIds = power.StatusIds.ToList();
@@ -204,6 +244,7 @@ public sealed partial class TableHub
         if (target is null)
         {
             var sum = 0;
+            var wounds = new List<string>();
             foreach (var area in combat.AreaTargets)
             {
                 var victim = combat.Fighters.FirstOrDefault(fighter => fighter.Id == area.Id);
@@ -213,23 +254,40 @@ public sealed partial class TableHub
                 }
                 var fraction = area.Fraction ?? 1;
                 area.Damage = Math.Max(0, (int)Math.Floor(dealt * fraction) - ResistanceOf(room, victim, type));
-                DamageFighter(room, combat, victim, area.Damage, current);
+                if (SevereWound(room, combat, victim, area.Damage))
+                {
+                    wounds.Add(victim.Id);
+                }
                 sum += area.Damage;
                 var hitEvent = new CombatEvent("areaHit", current.Id, victim.Id, area.Damage) { Fraction = fraction, AbilityName = combat.AbilityName };
                 // Status só em quem levou o dano inteiro.
                 combat.LastEvent = fraction >= 1 && !victim.Dead ? WithStatuses(room, combat, current, victim, hitEvent) : hitEvent;
             }
-            combat.LastEvent = new CombatEvent("areaDamage", current.Id, null, sum) { Critical = combat.Critical, AbilityName = combat.AbilityName };
+            combat.LastEvent = new CombatEvent("areaDamage", current.Id, null, sum) { Critical = combat.Critical, AbilityName = combat.AbilityName, Wounds = wounds.Count > 0 ? wounds : null };
             SummonsFollow(room, combat, current, null);
             EndAction(combat, room);
             return;
         }
         var damage = Math.Max(0, dealt - ResistanceOf(room, target, type));
-        DamageFighter(room, combat, target, damage, current);
-        var damageEvent = new CombatEvent("damage", current.Id, target.Id, damage) { Critical = combat.Critical, AbilityName = combat.AbilityName };
+        var wound = SevereWound(room, combat, target, damage);
+        var damageEvent = new CombatEvent("damage", current.Id, target.Id, damage)
+        {
+            Critical = combat.Critical, AbilityName = combat.AbilityName, Wounds = wound ? new[] { target.Id } : null,
+        };
         combat.LastEvent = target.Dead ? damageEvent : WithStatuses(room, combat, current, target, damageEvent);
         SummonsFollow(room, combat, current, target);
         EndAction(combat, room);
+    }
+
+    // Dá o dano e diz se foi ferimento grave: metade da vida máxima num golpe, crítico que
+    // derruba ou a vida chegando a -10 ou menos (só quem estava de pé).
+    private static bool SevereWound(RoomState room, CombatState combat, Fighter victim, int damage)
+    {
+        var before = HpOf(room, victim);
+        var max = Math.Max(1, MaxHpOf(room, victim));
+        DamageFighter(room, combat, victim, damage, combat.Current);
+        var after = HpOf(room, victim);
+        return before > 0 && damage > 0 && (damage * 2 >= max || (combat.Critical && after <= 0) || after <= -10);
     }
 
     // Aplica os status pendentes do ataque e anota no evento quais pegaram.
@@ -356,9 +414,12 @@ public sealed partial class TableHub
         fighter.Phase2 = template.Phase2;
         fighter.WeaponType = template.WeaponType;
         fighter.Skills = new Dictionary<string, int>(template.Skills, StringComparer.Ordinal);
-        fighter.Powers = template.Powers.Select(power => power.Normalized()).Concat(ItemPowers(template.Inventory)).ToList();
+        fighter.Powers = template.Powers.Select(power => power.Normalized()).Concat(ItemPowers(template.Inventory, skill => template.Skills.GetValueOrDefault(skill))).ToList();
         fighter.ItemStock = template.Inventory.ToDictionary(item => item.Id, item => item.Quantity, StringComparer.Ordinal);
         fighter.Inventory = template.Inventory.ToList();
+        fighter.Drops = template.Drops.ToList();
+        fighter.Fragments = template.Fragments;
+        fighter.DragonFragments = template.DragonFragments;
     }
 
     private static BossTemplate? MasterTemplate(RoomState room, string templateId) =>
@@ -653,7 +714,7 @@ public sealed partial class TableHub
         var target = taunter is not null && targets.Contains(taunter) ? taunter : PickTarget(room, boss, targets);
         combat.TargetId = target.Id;
         var type = power?.Kind ?? boss.WeaponType;
-        var skill = power?.Skill ?? (type switch { "magic" => "magia", "pierce" => "pontaria", _ => "luta" });
+        var skill = power?.Skill ?? AbismoRules.AttackSkill(type, id => boss.Skills.GetValueOrDefault(id));
         var bonus = boss.Skills.GetValueOrDefault(skill) + (boss.Phase == 2 ? boss.Phase2?.AttackBonus ?? 0 : 0);
         var (attack, natural) = BossRoll(room, boss, WithBonus(bonus), "attack", label: power?.Name);
         CountBossNatural(boss, natural ?? 0);
@@ -739,7 +800,19 @@ public sealed partial class TableHub
             boss.PowerUses.GetValueOrDefault(power.Id), boss.PowerCooldowns.GetValueOrDefault(power.Id), power.DefenseSkill, power.Description,
             power.Area, power.TauntTurns, power.ItemId is null ? null : power.ItemConsumes ? (power.Kind == "recovery" ? "potion" : "consumable") : "weapon",
             power.ItemId is { } itemId ? boss.ItemsLeft(itemId) : null)).ToArray(),
-        boss.Auto, boss.Targeting, boss.TemplateId, boss.Immunities.ToArray(), boss.WeaponStatusIds.ToArray(), boss.WeaponTauntTurns);
+        boss.Auto, boss.Targeting, boss.TemplateId, boss.Immunities.ToArray(), boss.WeaponStatusIds.ToArray(), boss.WeaponTauntTurns,
+        boss.Fragments, boss.Drops.Select(item => item.Name).ToArray());
+
+    // Mestre: quantos Fragmentos Abissais o inimigo deixa ao cair (0 a 9; cada jogador recebe).
+    public Task SetFighterFragments(string fighterId, int fragments) => MasterCombat((_, combat) =>
+    {
+        var fighter = FindFighter(combat, fighterId);
+        if (!fighter.IsBoss || fighter.IsSummon)
+        {
+            throw new HubException("INVALID_REQUEST");
+        }
+        fighter.Fragments = Math.Clamp(fragments, 0, 9);
+    });
 
     // Rolagem simples do lado do servidor (ex.: "2d6+3", "1d8-1+2"). Inválida = 0.
     public static int RollNotation(string? notation) => RollDetailed(notation).Total;
@@ -833,4 +906,4 @@ public sealed record BossPowerView(string Id, string Name, string Kind, string N
 // Só o mestre recebe: detalhes do chefe (arma, perícias, habilidades, EA, automático).
 public sealed record BossView(int Ea, int EaMax, int Actions, int ActionsLeft, string WeaponName, string WeaponDice, string WeaponType,
     IReadOnlyDictionary<string, int> Skills, IReadOnlyList<BossPowerView> Powers, bool Auto, string Targeting, string? TemplateId,
-    IReadOnlyList<string> Immunities, IReadOnlyList<string> WeaponStatusIds, int WeaponTauntTurns);
+    IReadOnlyList<string> Immunities, IReadOnlyList<string> WeaponStatusIds, int WeaponTauntTurns, int Fragments, IReadOnlyList<string> Drops);

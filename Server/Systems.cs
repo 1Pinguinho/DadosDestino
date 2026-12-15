@@ -10,7 +10,7 @@ public static class SheetSystems
     public static readonly SystemDef Abismo = new("abismo",
         new[] { "agl", "for", "int", "pre", "con" },
         Sheet.SkillList,
-        new[] { "hp", "ea", "san" }, "reflexos", "medicina", 0);
+        new[] { "hp", "ea", "san" }, "reflexos", "medicina", 1);
 
     // Id simples (letras e números), para perícias e itens.
     public static string CleanId(string? text)

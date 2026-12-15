@@ -114,6 +114,25 @@ public sealed partial class TableHub
         await Clients.Group(code).SendAsync("AmbientChanged", value);
     }
 
+    // Pressão Abissal (Livro do Mestre, Parte II): 0 a 5, todos recebem.
+    public const int MaxPressure = 5;
+
+    public async Task SetPressure(int level)
+    {
+        if (level is < 0 or > MaxPressure)
+        {
+            throw new HubException("INVALID_REQUEST");
+        }
+        var (code, playerId) = CurrentSeat();
+        lock (RoomsLock)
+        {
+            var (room, _) = RequireMaster(code, playerId);
+            room.Pressure = level;
+            Persist(code, room);
+        }
+        await Clients.Group(code).SendAsync("PressureChanged", level);
+    }
+
     private (RoomState Room, PlayerState Master) RequireMaster(string code, string playerId)
     {
         if (!Rooms.TryGetValue(code, out var room) || !room.Players.TryGetValue(playerId, out var actor)

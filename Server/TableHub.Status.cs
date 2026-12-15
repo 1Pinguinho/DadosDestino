@@ -82,7 +82,8 @@ public sealed partial class TableHub
     // Devolve false se o alvo é imune (chefes podem ter imunidades).
     private static bool AddStatusStack(RoomState room, CombatState combat, Fighter target, string statusId, string? source)
     {
-        if (target.Immunities.Contains(statusId))
+        if (target.Immunities.Contains(statusId)
+            || (!target.LocalHp && TryAccount(room, target) is { } accountId && AccountStore.Instance.ReadActive(accountId, sheet => sheet.Immune(statusId))))
         {
             return false;
         }

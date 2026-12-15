@@ -15,16 +15,20 @@ public sealed partial class TableHub
     private const int WeakHpPercent = 33;
 
     // Itens usáveis do inventário viram habilidades do lutador (id "item" + id do item).
-    private static IEnumerable<Power> ItemPowers(IEnumerable<InventoryItem> items) =>
+    // test: valor de cada perícia de quem usa (decide a Luta de uma arma "Força ou Agilidade").
+    // all: tudo o que ele carrega (conta as peças da Yggdrasil unidas); sem isso, só os itens dados.
+    private static IEnumerable<Power> ItemPowers(IEnumerable<InventoryItem> items, Func<string, int> test, IEnumerable<InventoryItem>? all = null) =>
         items.Where(item => item.Usable).Select(item => new Power
         {
             Id = "item" + item.Id,
             Name = item.Name,
             Kind = item.Category == "potion" ? "recovery" : item.DamageType,
-            Notation = item.Notation,
-            Skill = item.DamageType switch { "magic" => "magia", "pierce" => "pontaria", _ => "luta" },
+            Notation = EquipRules.UnionNotation(item.Notation, item, all ?? items),
+            Skill = AbismoRules.WeaponSkill(item.Form, item.Attribute, test),
             RecoverStat = item.RecoverStat,
-            Area = "single",
+            // Granada: vários alvos marcados, cada um rola Reflexos (passou = metade).
+            Area = item.Area,
+            StatusIds = item.StatusIds.ToList(),
             ItemId = item.Id,
             ItemConsumes = item.Consumes,
         });

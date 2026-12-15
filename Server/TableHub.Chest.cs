@@ -22,7 +22,8 @@ public sealed partial class TableHub
 
     private static ChestView ChestOf(RoomState room) => new(room.ChestOpen,
         room.Chest.Select(entry => new ChestItemView(entry.Id, entry.Item.Name, entry.Item.Category, entry.Item.Notation, entry.Item.Quantity,
-            entry.Item.RecoverStat, entry.Item.DamageType, entry.From)).ToArray());
+            entry.Item.RecoverStat, entry.Item.DamageType, entry.From, entry.Item.Rarity, entry.Item.Slot,
+            entry.Item.Traits.Select(trait => (trait.Curse ? "☠ " : "") + trait.Name).ToArray())).ToArray());
 
     // Inimigo caiu: o que sobrou do inventário dele vai para o baú.
     private static void DropLoot(RoomState room, Fighter fighter)
@@ -43,7 +44,47 @@ public sealed partial class TableHub
             copy.Quantity = left;
             room.Chest.Add(new ChestItem { Item = copy, From = fighter.Name, SourceFighterId = fighter.Id });
         }
+        // Drops do mestre (itens forjados ou do livro): vão inteiros para o baú.
+        foreach (var drop in fighter.Drops.Where(_ => room.Chest.Count < MaxChestItems))
+        {
+            var copy = drop.Normalized();
+            copy.Id = Guid.NewGuid().ToString("N");
+            room.Chest.Add(new ChestItem { Item = copy, From = fighter.Name, SourceFighterId = fighter.Id });
+        }
+        // Fragmento Abissal e, de dragão, Fragmento Dracônico: cada jogador da sala (com ficha) recebe a quantidade.
+        GiveFragments(room, fighter, "fragments", fighter.Fragments, sheet => sheet.Fragments = Math.Min(9999, sheet.Fragments + fighter.Fragments));
+        GiveFragments(room, fighter, "dragonFragments", fighter.DragonFragments,
+            sheet => sheet.DragonFragments = Math.Min(AbismoRules.MaxDragonFragments, sheet.DragonFragments + fighter.DragonFragments));
         room.ChestDirty = true;
+    }
+
+    private static void GiveFragments(RoomState room, Fighter fighter, string kind, int amount, Action<Sheet> give)
+    {
+        if (amount <= 0)
+        {
+            return;
+        }
+        var given = 0;
+        // Uma vez por conta (a mesma conta pode ter um assento antigo, offline) e nunca para o mestre.
+        var masters = room.Players.Values.Where(player => player.IsMaster && player.AccountId is not null).Select(player => player.AccountId!).ToHashSet(StringComparer.Ordinal);
+        var accounts = room.Players.Values.Where(player => !player.IsMaster && !player.IsSpectator && player.AccountId is not null && !masters.Contains(player.AccountId))
+            .Select(player => player.AccountId!).Distinct(StringComparer.Ordinal);
+        foreach (var accountId in accounts)
+        {
+            if (AccountStore.Instance.ChangeActive(accountId, sheet =>
+                {
+                    give(sheet);
+                    return (object)true;
+                }) is not null)
+            {
+                given++;
+            }
+        }
+        if (given > 0 && room.Combat is { } combat)
+        {
+            room.RosterDirty = true;
+            combat.PendingNotes.Add(new CombatEvent(kind, fighter.Id, null, amount) { AbilityName = fighter.Name });
+        }
     }
 
     // Desfazer: quem voltou de pé (e ainda não deixou loot) leva de volta o que deixou.
@@ -62,7 +103,8 @@ public sealed partial class TableHub
         var accountId = player.AccountId ?? throw new HubException("NO_SHEET");
         var added = AccountStore.Instance.ChangeItems(accountId, items =>
         {
-            var same = items.FirstOrDefault(candidate => candidate.Name == item.Name && candidate.Category == item.Category
+            // Só empilha o que gasta (poção, consumível, remédio, outro); arma e peça são únicas.
+            var same = item.Category is "weapon" or "armor" or "accessory" ? null : items.FirstOrDefault(candidate => candidate.Name == item.Name && candidate.Category == item.Category
                 && candidate.Notation == item.Notation && candidate.RecoverStat == item.RecoverStat && candidate.DamageType == item.DamageType);
             if (same is not null)
             {
@@ -78,12 +120,11 @@ public sealed partial class TableHub
             {
                 return null;
             }
-            var copy = item.Normalized();
-            var fresh = new InventoryItem
-            {
-                Id = Guid.NewGuid().ToString("N"), Name = copy.Name, Category = copy.Category, Notation = copy.Notation,
-                Quantity = Math.Min(99, quantity), RecoverStat = copy.RecoverStat, DamageType = copy.DamageType,
-            };
+            // Cópia inteira (raridade, passivas, Redução...), com id novo e sem estar vestida.
+            var fresh = item.Normalized();
+            fresh.Id = Guid.NewGuid().ToString("N");
+            fresh.Quantity = Math.Min(99, quantity);
+            fresh.Equipped = false;
             items.Add(fresh);
             return (object)fresh.Quantity;
         });
@@ -163,6 +204,23 @@ public sealed partial class TableHub
         return new ItemReceived(player.Id, name, given, actor.Name);
     });
 
+    // Mestre: dá um item direto (da forja do Escudo) para a ficha de um jogador.
+    public Task GiveItemTo(string playerId, InventoryItem item) => ChestChange((room, actor) =>
+    {
+        RequireMasterActor(actor);
+        if (!room.Players.TryGetValue(playerId ?? string.Empty, out var player) || player.IsSpectator || player.IsMaster)
+        {
+            throw new HubException("TARGET_UNAVAILABLE");
+        }
+        var clean = (item ?? throw new HubException("INVALID_REQUEST")).Normalized();
+        if (clean.Name.Length == 0)
+        {
+            throw new HubException("INVALID_REQUEST");
+        }
+        var given = GiveToSheet(player, clean, Math.Max(1, clean.Quantity));
+        return new ItemReceived(player.Id, clean.Name, given, actor.Name);
+    });
+
     // Jogador: pega do baú liberado (escolhendo quantos).
     public Task TakeChestItem(string chestItemId, int quantity) => ChestChange((room, actor) =>
     {
@@ -217,6 +275,7 @@ public sealed partial class TableHub
     }
 }
 
-public sealed record ChestItemView(string Id, string Name, string Category, string Notation, int Quantity, string RecoverStat, string DamageType, string From);
+public sealed record ChestItemView(string Id, string Name, string Category, string Notation, int Quantity, string RecoverStat, string DamageType, string From,
+    int Rarity, string Slot, IReadOnlyList<string> Traits);
 public sealed record ChestView(bool Open, IReadOnlyList<ChestItemView> Items);
 public sealed record ItemReceived(string PlayerId, string Name, int Quantity, string? By);

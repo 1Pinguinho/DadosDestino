@@ -10,6 +10,9 @@ public sealed partial class TableHub
     private static int? NaturalD20(RollPayload roll) =>
         roll.Dice?.FirstOrDefault(die => die.Sides == 20 && die.Used) is { } die ? (int)die.Natural : null;
 
+    private const string DualId = "dual";
+    private sealed record PowerLookup(Power? Power, bool NotWielded);
+
     private static Power FindPower(PlayerState actor, string powerId)
     {
         if (actor.AccountId is not { } accountId)
@@ -17,12 +20,12 @@ public sealed partial class TableHub
             throw new HubException("NO_SHEET");
         }
         // Item da ficha (arma ou consumível no ataque): vira habilidade como os do chefe.
-        if (powerId.StartsWith("item", StringComparison.Ordinal))
+        // Arma só ataca empunhada; "dual" = as duas armas leves das mãos num ataque só.
+        if (powerId == DualId || powerId.StartsWith("item", StringComparison.Ordinal))
         {
-            var itemId = powerId[4..];
-            return AccountStore.Instance.ReadActive(accountId, sheet => sheet.Items.FirstOrDefault(item => item.Id == itemId)) is { Usable: true } item
-                ? ItemPowers(new[] { item }).First()
-                : throw new HubException("NO_ITEM");
+            var found = AccountStore.Instance.ReadActive(accountId, sheet => new PowerLookup(SheetPower(sheet, powerId),
+                powerId != DualId && sheet.Items.FirstOrDefault(item => "item" + item.Id == powerId) is { Category: "weapon", Usable: true } weapon && !EquipRules.Wielded(weapon)));
+            return found?.Power ?? throw new HubException(found?.NotWielded == true ? "NOT_WIELDED" : powerId == DualId ? "NO_DUAL" : "NO_ITEM");
         }
         return AccountStore.Instance.ReadActive(accountId, sheet => sheet.Powers.FirstOrDefault(power => power.Id == powerId))
             ?? throw new HubException("NO_ABILITY");
@@ -66,7 +69,9 @@ public sealed partial class TableHub
     }
 
     // Confere e gasta: EA, usos neste turno e recarga. Devolve a habilidade.
-    private static Power UsePower(RoomState room, CombatState? combat, Fighter? fighter, PlayerState? actor, string powerId, List<string> changedAccounts)
+    // extraEa: EA adicional do escalonamento (só jogadores), de ScaleEvery em ScaleEvery até o limite.
+    private static Power UsePower(RoomState room, CombatState? combat, Fighter? fighter, PlayerState? actor, string powerId, List<string> changedAccounts,
+        int extraEa = 0)
     {
         var power = fighter is { MasterSide: true }
             ? fighter.Powers.FirstOrDefault(candidate => candidate.Id == powerId) ?? throw new HubException("NO_ABILITY")
@@ -76,6 +81,13 @@ public sealed partial class TableHub
             throw new HubException("ABILITY_USED");
         }
         CheckSilence(fighter, power.Kind);
+        if (extraEa != 0 && (fighter is { MasterSide: true } || !AbismoRules.ExtraEaAllowed(power, extraEa)))
+        {
+            throw new HubException("INVALID_EXTRA_EA");
+        }
+        // Monta o dano escalonado antes de gastar qualquer coisa (falha sem cobrar).
+        var used = power.WithExtraEa(extraEa);
+        var cost = power.EaCost + extraEa;
         // Item do inventário: precisa ter sobrado (poção e consumível gastam um).
         if (fighter is { MasterSide: true } && power.ItemId is { } itemId)
         {
@@ -99,23 +111,23 @@ public sealed partial class TableHub
                 throw new HubException("ABILITY_USED");
             }
         }
-        if (power.EaCost > 0 && fighter is { MasterSide: true })
+        if (cost > 0 && fighter is { MasterSide: true })
         {
             // Chefe: a EA é dele, no combate.
-            if (power.EaCost > fighter.Ea)
+            if (cost > fighter.Ea)
             {
                 throw new HubException("NOT_ENOUGH_MANA");
             }
-            fighter.Ea -= power.EaCost;
+            fighter.Ea -= cost;
         }
-        else if (power.EaCost > 0)
+        else if (cost > 0)
         {
             var status = AccountStore.Instance.Status(actor!.AccountId!) ?? throw new HubException("NO_SHEET");
-            if (power.EaCost > status.Ea)
+            if (cost > status.Ea)
             {
                 throw new HubException("NOT_ENOUGH_MANA");
             }
-            AccountStore.Instance.ChangeStatus(actor!.AccountId!, null, "ea", (current, _) => current - power.EaCost);
+            AccountStore.Instance.ChangeStatus(actor!.AccountId!, null, "ea", (current, _) => current - cost);
             changedAccounts.Add(actor!.AccountId!);
         }
         if (fighter is not null)
@@ -133,7 +145,7 @@ public sealed partial class TableHub
         {
             SpendSheetItem(actor, sheetItemId, changedAccounts);
         }
-        return power;
+        return used;
     }
 
     // Rolagem de habilidade fora do ataque: curas (em combate, gastam a vez) e qualquer
@@ -158,7 +170,7 @@ public sealed partial class TableHub
             }
             fighter = RequireTurn(combat!, actor, "act");
         }
-        var power = UsePower(room, combat, fighter, actor, roll.AbilityId, changedAccounts);
+        var power = UsePower(room, combat, fighter, actor, roll.AbilityId, changedAccounts, roll.ExtraEa);
         if (power.IsAttack)
         {
             return (null, null, power.Name, null);

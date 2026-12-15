@@ -1071,6 +1071,13 @@ connection.on('AmbientChanged', (scene) => {
   }
 });
 
+connection.on('PressureChanged', (level) => {
+  if (activeRoom) {
+    activeRoom = { ...activeRoom, pressure: level };
+    window.dispatchEvent(new CustomEvent('room-pressure', { detail: level }));
+  }
+});
+
 connection.on('ChestUpdated', (chest) => {
   if (activeRoom) {
     window.dispatchEvent(new CustomEvent('room-chest', { detail: chest }));

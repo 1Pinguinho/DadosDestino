@@ -4,7 +4,7 @@
 import { t, errorText } from './i18n.js';
 import { icon } from './icons.js';
 
-const CATEGORY_ICONS = { potion: 'potion', weapon: 'sword', consumable: 'bomb', other: 'scroll' };
+const CATEGORY_ICONS = { potion: 'potion', weapon: 'sword', consumable: 'bomb', other: 'scroll', armor: 'armor', accessory: 'ring', remedy: 'remedy' };
 const CATEGORIES = ['potion', 'weapon', 'consumable', 'other'];
 
 function el(tag, props = {}, ...children) {
@@ -74,9 +74,13 @@ export function initChest({ manager }) {
   const amount = (input, max) => Math.min(max, Math.max(1, Number.parseInt(input.value, 10) || 1));
 
   function itemRow(item) {
+    const wearable = item.category === 'armor' || item.category === 'accessory';
     const details = [
-      item.category === 'other' ? '' : item.notation,
-      item.category === 'potion' ? t(item.recoverStat === 'ea' ? 'stat.ea' : 'stat.hp') : item.category === 'other' ? '' : t(`kind.${item.damageType}`),
+      ['other', 'armor', 'accessory', 'remedy'].includes(item.category) ? '' : item.notation,
+      item.category === 'potion' ? t(item.recoverStat === 'ea' ? 'stat.ea' : 'stat.hp') : ['other', 'remedy'].includes(item.category) || wearable ? '' : t(`kind.${item.damageType}`),
+      item.rarity > 1 || wearable ? `R${item.rarity}` : '',
+      item.slot ? t(`slot.${item.slot}`) : '',
+      item.traits?.length ? item.traits.join(', ') : '',
       item.from ? t('chest.from', { name: item.from }) : '',
     ].filter(Boolean).join(' · ');
     const row = el('li', { class: 'chest-item', 'data-kind': item.category },

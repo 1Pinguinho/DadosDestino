@@ -14,14 +14,16 @@ import { avatarUrl, currentAccount, initAccount, onAccountChange } from './accou
 import { initSheet } from './sheet.js';
 import { initNotes } from './notes.js';
 import { describeEffect, initRollKind } from './rollkind.js';
-import { initCombat } from './combat.js';
+import { initCombat, STATUS_ICONS } from './combat.js';
 import { initShield } from './shield.js';
 import { initChest } from './chest.js';
 import { icon, statusIcon, POWER_KIND_ICONS } from './icons.js';
 import { initAmbient } from './ambient.js';
+import { initPressure } from './pressure.js';
 import { applySeatLook, initSeatLookSettings } from './seatlook.js';
 import { initHome } from './home.js';
 import { powerStatuses, sheetLabel, skillTest } from './sheet.js';
+import { DUAL_SHARE, dualPair, extraEaOptions, focusBonus, formDamageType, isWielded, itemForm, itemNotation, powerScales, scaledNotation, weaponAttackBonus, weaponSkill } from './rules.js';
 import { playTurn } from './sound.js';
 
 initSettings();
@@ -736,6 +738,8 @@ function rollDice(notation, override = null) {
     recoverStat: effect.recoverStat || null,
     damageType: effect.damageType || null,
     manaCost: effect.manaCost || 0,
+    // EA adicional do escalonamento da habilidade (o servidor confere e cobra).
+    extraEa: effect.extraEa || 0,
     effectTargetId: effect.effectTargetId || null,
     statusId: effect.statusId || null,
     abilityId: effect.abilityId || null,
@@ -744,7 +748,8 @@ function rollDice(notation, override = null) {
     id: crypto.randomUUID(),
     notation: roll.notation,
     total: roll.total,
-    output: roll.output,
+    // Rolagens enormes (300d20 de um dragão): o texto é cortado para caber no limite.
+    output: roll.output.length > 1700 ? `${roll.output.slice(0, 1690)}… = ${roll.total}` : roll.output,
     timestamp: Date.now(),
     player: roomManager?.getPlayerName() || '',
     characterName: roomManager?.getCharacterName() || '',
@@ -937,6 +942,7 @@ selectRoomView('table');
 initShield({ manager: roomManager });
 initChest({ manager: roomManager });
 initAmbient();
+initPressure();
 initSeatLookSettings();
 initHome();
 
@@ -1024,11 +1030,50 @@ window.addEventListener('room-state', renderSheetRolls);
 // contra o alvo escolhido (o dano vem depois, pela faixa do combate); curas gastam a vez.
 const powersBlock = document.querySelector('#powers-block');
 const powersList = document.querySelector('#powers');
+// Escolha da EA adicional (habilidade com escalonamento), logo abaixo das habilidades.
+const scaleChooser = document.createElement('div');
+scaleChooser.className = 'power-scale-chooser';
+scaleChooser.hidden = true;
+powersList.after(scaleChooser);
+
+// Habilidade com escalonamento: mostra as opções (0, X, 2X ... até o limite e a EA que
+// sobra) e usa a escolhida. Devolve true se mostrou (o uso fica para o clique).
+function askExtraEa(sheet, power) {
+  const options = extraEaOptions(power, Number(sheet.ea?.current ?? Infinity));
+  if (options.length <= 1) {
+    return false;
+  }
+  const title = document.createElement('span');
+  title.className = 'field-label';
+  title.textContent = t('power.chooseExtraEa', { name: power.name });
+  const buttons = options.map((extra) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'quick-chip';
+    const cost = (power.eaCost || 0) + extra;
+    button.textContent = t('power.extraEaOption', { extra, cost, notation: scaledNotation(power, extra) || power.notation });
+    button.addEventListener('click', () => {
+      scaleChooser.hidden = true;
+      useAbility(sheet, power, extra);
+    });
+    return button;
+  });
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'text-button';
+  cancel.textContent = t('power.cancelExtraEa');
+  cancel.addEventListener('click', () => { scaleChooser.hidden = true; });
+  scaleChooser.replaceChildren(title, ...buttons, cancel);
+  scaleChooser.hidden = false;
+  return true;
+}
 const powerTarget = document.querySelector('#power-target');
 const signed = (value) => (value ? (value > 0 ? `+${value}` : String(value)) : '');
 
-function useAbility(sheet, power) {
+// extraEa: EA adicional já escolhida (null = perguntar, se a habilidade escalonar).
+function useAbility(sheet, power, extraEa = null) {
   const state = combat.powerState();
+  scaleChooser.hidden = true;
   if (power.kind === 'buff') {
     // Buff: só no combate, na sua vez; vai em você, no aliado escolhido ou em todos.
     if (!state.inCombat || !state.myTurnAct) {
@@ -1050,25 +1095,34 @@ function useAbility(sheet, power) {
       showFeedback('power.chooseTarget');
       return;
     }
+    if (extraEa === null && askExtraEa(sheet, power)) {
+      return;
+    }
     const notation = `1d20${signed(skillTest(sheet, power.skill))}`;
     notationInput.value = notation;
-    rollDice(notation, { kind: 'attack', abilityId: power.id, damageType: power.kind });
+    rollDice(notation, { kind: 'attack', abilityId: power.id, damageType: power.kind, extraEa: extraEa || 0 });
     return;
   }
   if (state.inCombat && !state.myTurnAct) {
     showFeedback('power.notYourTurn');
     return;
   }
-  notationInput.value = power.notation;
+  if (extraEa === null && askExtraEa(sheet, power)) {
+    return;
+  }
+  // Cura escalonada: rola já com os dados a mais (o servidor cobra a EA).
+  const notation = scaledNotation(power, extraEa || 0) || power.notation;
+  notationInput.value = notation;
   const single = power.kind === 'recovery' && power.area !== 'area';
-  rollDice(power.notation, { kind: 'ability', abilityId: power.id, effectTargetId: single ? (powerTarget.value || null) : null });
+  rollDice(notation, { kind: 'ability', abilityId: power.id, effectTargetId: single ? (powerTarget.value || null) : null, extraEa: extraEa || 0 });
 }
 
 function renderPowers() {
   const sheet = currentAccount() && partyState.code && !partyState.isSpectator ? sheets.active() : null;
   const powers = (sheet?.powers || []).filter((power) => power.name && (power.notation || power.kind === 'buff'));
   // Itens usáveis da ficha (com quantidade): poções, armas e consumíveis.
-  const items = (sheet?.items || []).filter((item) => item.name && item.notation && item.category !== 'other' && item.quantity > 0);
+  const items = (sheet?.items || []).filter((item) => item.name && item.quantity > 0
+    && (item.category === 'remedy' || (item.notation && ['potion', 'weapon', 'consumable'].includes(item.category))));
   powersBlock.hidden = powers.length === 0 && items.length === 0;
   if (!sheet) {
     powersList.replaceChildren();
@@ -1077,7 +1131,7 @@ function renderPowers() {
   const state = combat.powerState();
   // Alvo das curas individuais: você ou outro jogador com ficha.
   const needsTarget = powers.some((power) => (power.kind === 'recovery' || power.kind === 'buff') && power.area !== 'area')
-    || items.some((item) => item.category === 'potion');
+    || items.some((item) => item.category === 'potion' || item.category === 'remedy');
   powerTarget.hidden = !needsTarget;
   const previous = powerTarget.value;
   powerTarget.replaceChildren(new Option(t('kind.onMe'), ''),
@@ -1099,8 +1153,16 @@ function renderPowers() {
     const cooldown = state.cooldowns[power.id] || 0;
     const uses = state.uses[power.id] || 0;
     const parts = [power.kind === 'buff' ? '✨' : power.notation];
+    // Foco empunhado: magia de dano ganha metade do bônus de raridade dele (o servidor soma).
+    const focus = power.kind === 'magic' ? focusBonus(sheet.items) : null;
+    if (focus) {
+      parts.push(t('hand.focusChip', { dice: focus.dice, flat: focus.flat }));
+    }
     if (power.eaCost > 0) {
       parts.push(`${power.eaCost} ${sheetLabel(sheet, 'stat.ea')}`);
+    }
+    if (powerScales(power)) {
+      parts.push(t('power.chipScale', { every: power.scaleEvery, dice: power.scaleDice }));
     }
     if (cooldown > 0) {
       // O servidor guarda +1 (o próximo começo de turno já desconta).
@@ -1129,10 +1191,19 @@ function renderPowers() {
     const label = document.createElement('span');
     label.className = 'field-label items-label';
     label.textContent = t('roller.items');
-    powersList.append(label, ...items.map((item) => itemChip(sheet, item)));
+    // Armas empunhadas primeiro; as guardadas ficam no fim (não atacam no combate).
+    const order = (item) => (item.category === 'weapon' ? (isWielded(item) ? 0 : 2) : 1);
+    powersList.append(label, ...items.slice().sort((a, b) => order(a) - order(b)).map((item) => itemChip(sheet, item)));
+    const pair = dualPair(sheet.items);
+    if (pair) {
+      powersList.append(dualChip(sheet, pair));
+    }
   }
 }
 sheets.onChange(renderPowers);
+// Trocar de arma em combate passa pela mesa (nas rodadas, gasta a Ação Simples).
+sheets.setWielder((item, hand) => (roomManager && partyState.code && combat.powerState().fighting
+  ? roomManager.invoke('Wield', item.id, hand || null) : null));
 onAccountChange(renderPowers);
 window.addEventListener('room-state', renderPowers);
 window.addEventListener('room-combat', () => setTimeout(renderPowers));
@@ -1163,19 +1234,73 @@ document.addEventListener('click', (event) => {
 });
 
 // Botão de um item da ficha no rolador.
-const ITEM_CHIP_ICONS = { potion: 'potion', weapon: 'sword', consumable: 'bomb' };
+const ITEM_CHIP_ICONS = { potion: 'potion', weapon: 'sword', consumable: 'bomb', remedy: 'remedy' };
 function itemChip(sheet, item) {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'quick-chip power-chip item-chip';
-  button.dataset.kind = item.category === 'potion' ? 'recovery' : item.damageType || 'physical';
+  button.dataset.kind = item.category === 'potion' || item.category === 'remedy' ? 'recovery' : item.damageType === 'magic' ? 'magic' : formDamageType(itemForm(item));
   const label = document.createElement('span');
-  label.append(icon(ITEM_CHIP_ICONS[item.category] || 'potion', 'power-chip-kind'), item.name);
+  label.append(icon(ITEM_CHIP_ICONS[item.category] || 'potion', 'power-chip-kind'), `${item.area === 'multi' ? '◎ ' : ''}${item.name}`);
   const meta = document.createElement('b');
-  meta.textContent = `${item.notation} · ×${item.quantity}`;
+  const effects = (item.category === 'remedy' ? item.cures : item.statusIds) || [];
+  meta.textContent = [item.category === 'remedy' ? '' : itemNotation(item, sheet.items), effects.map((id) => STATUS_ICONS[id] || '').join(''), `×${item.quantity}`].filter(Boolean).join(' · ');
   button.append(label, meta);
-  button.title = t(`item.cat.${item.category}`);
+  button.title = [t(`item.cat.${item.category}`), item.category === 'remedy' ? t('item.curesList', { list: effects.map((id) => t(`status.${id}`)).join(', ') || '—' }) : '',
+    item.area === 'multi' ? t('item.area.multiHint') : '', item.note || ''].filter(Boolean).join('\n');
+  if (item.category === 'weapon') {
+    const wielded = isWielded(item);
+    button.classList.toggle('is-sheathed', !wielded);
+    if (wielded) {
+      label.prepend(el_hand(item.slot));
+    }
+    button.title = [button.title, t(wielded ? `hand.${item.slot}` : 'hand.sheathedHint')].filter(Boolean).join('\n');
+  }
   button.addEventListener('click', () => useItem(sheet, item));
+  return button;
+}
+
+// Marca da mão (principal / secundária) no botão da arma.
+function el_hand(slot) {
+  const mark = document.createElement('small');
+  mark.className = 'hand-mark';
+  mark.textContent = t(`hand.short.${slot}`);
+  return mark;
+}
+
+// Ataque duplo: as duas armas leves num ataque só (3/4 do dano das armas; o resto inteiro).
+function dualChip(sheet, { main, off }) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'quick-chip power-chip item-chip dual-chip';
+  button.dataset.kind = main.damageType === 'magic' ? 'magic' : formDamageType(itemForm(main));
+  const label = document.createElement('span');
+  label.append(icon('sword', 'power-chip-kind'), icon('sword', 'power-chip-kind'), t('hand.dual'));
+  const meta = document.createElement('b');
+  meta.textContent = t('hand.dualMeta', { main: main.notation, off: off.notation, num: DUAL_SHARE[0], den: DUAL_SHARE[1] });
+  button.append(label, meta);
+  button.title = t('hand.dualHint', { main: main.name, off: off.name });
+  button.addEventListener('click', () => {
+    const state = combat.powerState();
+    const notation = `${main.notation}+${off.notation}`;
+    if (!state.inCombat) {
+      notationInput.value = notation;
+      rollDice(notation, { kind: 'normal', label: t('hand.dual') });
+      return;
+    }
+    if (!state.myTurnAct) {
+      showFeedback('power.notYourTurn');
+      return;
+    }
+    if (!state.targetEnemy) {
+      showFeedback('power.chooseTarget');
+      return;
+    }
+    const skill = weaponSkill(main, (id) => skillTest(sheet, id));
+    const attack = `1d20${signed(skillTest(sheet, skill) + weaponAttackBonus(main))}`;
+    notationInput.value = attack;
+    rollDice(attack, { kind: 'attack', abilityId: 'dual', damageType: main.damageType === 'magic' ? 'magic' : formDamageType(itemForm(main)) });
+  });
   return button;
 }
 
@@ -1184,26 +1309,42 @@ function itemChip(sheet, item) {
 function useItem(sheet, item) {
   const state = combat.powerState();
   const abilityId = `item${item.id}`;
+  // Remédio: tira os status (em combate é a Ação Simples; pode ir no aliado escolhido).
+  if (item.category === 'remedy') {
+    roomManager?.invoke('UseRemedy', item.id, state.inCombat ? (powerTarget.value || null) : null)
+      .then(() => showFeedback())
+      .catch((error) => { feedback.textContent = errorText(error, 'combat.failed'); });
+    return;
+  }
   if (item.category === 'potion') {
     notationInput.value = item.notation;
     rollDice(item.notation, { kind: 'recovery', recoverStat: item.recoverStat || 'hp', effectTargetId: powerTarget.value || null, abilityId });
     return;
   }
   if (!state.inCombat) {
-    notationInput.value = item.notation;
-    rollDice(item.notation, { kind: 'normal', label: item.name });
+    const notation = itemNotation(item, sheet.items);
+    notationInput.value = notation;
+    rollDice(notation, { kind: 'normal', label: item.name });
     return;
   }
   if (!state.myTurnAct) {
     showFeedback('power.notYourTurn');
     return;
   }
-  if (!state.targetEnemy) {
+  // Só a arma empunhada ataca (trocar no inventário gasta a Ação Simples).
+  if (item.category === 'weapon' && !isWielded(item)) {
+    showFeedback('hand.notWielded');
+    return;
+  }
+  // Granada em área: precisa de pelo menos um alvo marcado (ou o alvo escolhido).
+  if (item.area === 'multi' ? !state.targetEnemy && !state.chosenCount : !state.targetEnemy) {
     showFeedback('power.chooseTarget');
     return;
   }
-  const skill = { magic: 'magia', pierce: 'pontaria' }[item.damageType] || 'luta';
-  const notation = `1d20${signed(skillTest(sheet, skill))}`;
+  // A arma decide o teste: Luta (Força ou Agilidade), Pontaria ou Magia.
+  const skill = weaponSkill(item, (id) => skillTest(sheet, id));
+  // Passivas da arma no ataque ("Equilibrada", "Desequilibrada").
+  const notation = `1d20${signed(skillTest(sheet, skill) + weaponAttackBonus(item))}`;
   notationInput.value = notation;
-  rollDice(notation, { kind: 'attack', abilityId, damageType: item.damageType || 'physical' });
+  rollDice(notation, { kind: 'attack', abilityId, damageType: item.damageType === 'magic' ? 'magic' : formDamageType(itemForm(item)) });
 }

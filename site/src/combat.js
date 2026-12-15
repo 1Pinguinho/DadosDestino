@@ -5,7 +5,9 @@
 import { t, errorText } from './i18n.js';
 import { playTurn } from './sound.js';
 import { sheetLabel, skillTest } from './sheet.js';
+import { attackSkill, initiativeNotation as sheetInitiative } from './rules.js';
 import { icon, statusIcon, ITEM_ICON_NAMES } from './icons.js';
+import { RACE_PASSIVES } from './data/race-passives.js';
 
 // Status de dano do sistema (a mesma lista do servidor) e o ícone de cada um.
 export const STATUS_ICONS = {
@@ -117,16 +119,8 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     return element;
   }
 
-  // Notação da iniciativa da ficha (ex.: "1d20+3"); se não der, 1d20 + Agilidade.
-  function initiativeNotation() {
-    const sheet = getSheet();
-    const text = (sheet?.initiative || '').replace(/\s+/g, '');
-    if (/^\d*d\d+([+-]\d+)?$/i.test(text)) {
-      return text;
-    }
-    const agility = sheet?.attributes?.agl?.value || 0;
-    return `1d20${agility ? (agility > 0 ? `+${agility}` : agility) : ''}`;
-  }
+  // Iniciativa da ficha (livro): 1d20 + Agilidade.
+  const initiativeNotation = () => sheetInitiative(getSheet());
 
   // Nome de uma perícia (do Abismo; se não for conhecida, o próprio id).
   const skillName = (id) => {
@@ -173,6 +167,22 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     if (event.critical) {
       text += ` — ${t('combat.critical')}`;
     }
+    if (event.type === 'racePassive') {
+      text = t(event.value ? 'combat.event.racePassiveBuff' : 'combat.event.racePassive', { ...params, name: event.abilityName || '' });
+    }
+    if (event.type === 'wield' || event.type === 'sheathe') {
+      text = t(`combat.event.${event.type}`, { ...params, name: event.abilityName || '' });
+    }
+    if (event.type === 'fragments' || event.type === 'dragonFragments') {
+      text = t(`combat.event.${event.type}`, { name: event.abilityName || params.actor, value: event.value ?? 1 });
+    }
+    if (event.type === 'remedy') {
+      text = t('combat.event.remedyOn', { ...params, item: event.abilityName || '', list: statusList(event.statusIds) || t('combat.nothingCured') });
+    }
+    // Ferimento grave: o mestre escolhe a sequela (Livro do Jogador, seção 18).
+    if (event.wounds?.length) {
+      text += ` — ⚠ ${t('combat.severeWound', { names: event.wounds.map(nameOf).join(', ') })}`;
+    }
     if (event.type === 'damage' || event.type === 'areaHit') {
       const applied = event.statusIds || (event.statusId && !event.immune ? [event.statusId] : []);
       const immune = event.immuneIds || (event.statusId && event.immune ? [event.statusId] : []);
@@ -206,6 +216,7 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       buff.bonus ? `${buff.bonus > 0 ? '+' : ''}${buff.bonus} ${buff.skill === '*' ? t('combat.buffAll') : buff.skill ? skillName(buff.skill) : ''}`.trim() : '',
       buff.damage ? t('combat.buffDamage', { value: `${buff.damage > 0 ? '+' : ''}${buff.damage}` }) : '',
       buff.actions ? t('combat.buffActions', { count: buff.actions }) : '',
+      buff.dice ? t('combat.buffImbue', { dice: buff.dice, element: buff.element || '' }) : '',
     ].filter(Boolean).join(' · ');
     return t('combat.buffTitle', { name: buff.name, details, turns: buff.turnsLeft });
   }
@@ -297,17 +308,19 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     }
     return plan;
   }
-  const ATTACK_SKILL = { physical: 'luta', pierce: 'pontaria', magic: 'magia' };
+  // Ataque comum: perícia pelo tipo de dano; físico usa a melhor das duas Lutas.
+  const bossSkill = (boss) => (id) => Number(boss?.skills?.[id]) || 0;
   function attackNotation(current, type) {
     if (masterSide(current)) {
-      return withBonus(current.boss?.skills?.[ATTACK_SKILL[type]] || 0);
+      const test = bossSkill(current.boss);
+      return withBonus(test(attackSkill(type, test)));
     }
     const sheet = getSheet();
     if (!sheet) {
       return withBonus(0);
     }
-    const skill = ATTACK_SKILL[type];
-    return withBonus(skillTest(sheet, skill));
+    const test = (id) => skillTest(sheet, id);
+    return withBonus(test(attackSkill(type, test)));
   }
 
   // Teste do próprio jogador (1d20 + bônus).
@@ -361,7 +374,8 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     if (masterSide(current)) {
       return Boolean(current.boss?.powers?.some((power) => power.area === 'multi'));
     }
-    return Boolean(getSheet()?.powers?.some((power) => power.kind !== 'recovery' && power.area === 'multi'));
+    return Boolean(getSheet()?.powers?.some((power) => power.kind !== 'recovery' && power.area === 'multi')
+      || getSheet()?.items?.some((item) => item.category === 'consumable' && item.area === 'multi' && item.quantity > 0));
   }
 
   // healTarget: aliado escolhido para a cura (NPC curando um jogador); sem ele, cura quem usa.
@@ -370,8 +384,8 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     const row = document.createElement('div');
     row.className = 'boss-actions-row';
     if (attacks && !areaOnly && (boss.weaponName || boss.weaponDice)) {
-      const skill = { magic: 'magia', pierce: 'pontaria' }[boss.weaponType] || 'luta';
-      const notation = withBonus(boss.skills?.[skill] || 0);
+      const test = bossSkill(boss);
+      const notation = withBonus(test(attackSkill(boss.weaponType, test)));
       row.append(button(`⚔ ${boss.weaponName || t('boss.weapon')} (${boss.weaponDice || '0'})`,
         () => rollNotation(notation, { kind: 'attack', abilityId: 'weapon', damageType: boss.weaponType }), 'combat-button'));
     }
@@ -424,6 +438,47 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     }
     const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  }
+
+  // Economia de ações (Livro do Jogador, seção 12): Principal (ataques e habilidades),
+  // Simples (poção, remédio, sacar), Movimento e Reação (uma a cada dois turnos próprios).
+  function economy(entry, ownTurn) {
+    const row = document.createElement('div');
+    row.className = 'action-economy';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', t('economy.title', { name: entry.name }));
+    const pip = (iconName, labelKey, state, title, onClick = null) => {
+      const element = document.createElement(onClick ? 'button' : 'span');
+      element.className = `economy-pip is-${state}`;
+      if (onClick) {
+        element.type = 'button';
+        element.addEventListener('click', onClick);
+      }
+      element.title = title;
+      element.append(icon(iconName), span('economy-label', t(labelKey)));
+      return element;
+    };
+    if (ownTurn) {
+      const main = document.createElement('span');
+      main.className = `economy-pip is-${entry.actionsLeft > 0 ? 'ready' : 'used'}`;
+      main.title = t('economy.mainHint');
+      const dots = span('economy-dots', '');
+      for (let index = 0; index < Math.max(entry.actionsMax, entry.actionsLeft); index += 1) {
+        const dot = document.createElement('i');
+        dot.className = index < entry.actionsLeft ? 'is-on' : '';
+        dots.append(dot);
+      }
+      main.append(icon('sword'), span('economy-label', t('economy.main')), dots);
+      row.append(main,
+        pip('hand', 'economy.simple', entry.potionUsed ? 'used' : 'ready', t(entry.potionUsed ? 'economy.simpleUsed' : 'economy.simpleHint'),
+          entry.potionUsed ? null : () => run('UseAction', 'simple', entry.id)),
+        pip('move', 'economy.move', entry.moveUsed ? 'used' : 'ready', t(entry.moveUsed ? 'economy.moveUsed' : 'economy.moveHint'),
+          () => run('UseAction', 'move', entry.id)));
+    }
+    row.append(pip('reaction', 'economy.reaction', entry.reactionReady ? 'ready' : 'used',
+      t(entry.reactionReady ? 'economy.reactionHint' : 'economy.reactionCooling'),
+      entry.reactionReady ? () => run('UseAction', 'reaction', entry.id) : null));
+    return row;
   }
 
   // O que fazer agora (texto e botões), conforme o passo e quem é você.
@@ -589,6 +644,18 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       }
     }
     line.append(span('combat-prompt-text', text), actions);
+    // Economia de ações de quem você controla: a vez inteira se for sua; fora dela, só a Reação.
+    if (view.phase === 'turns' && !view.paused) {
+      const current = fighter(view.currentId);
+      if (current && controls(current) && !current.dead && !current.down && !(masterSide(current) && current.boss?.auto)) {
+        line.append(economy(current, true));
+      } else {
+        const me = mine();
+        if (me && !me.dead && !me.down) {
+          line.append(economy(me, false));
+        }
+      }
+    }
     return line;
   }
 
@@ -624,8 +691,26 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     }
     const bar = document.createElement('i');
     bar.className = 'combat-chip-bar';
-    bar.style.width = `${entry.hpMax > 0 ? Math.max(0, Math.min(100, (entry.hp / entry.hpMax) * 100)) : 0}%`;
+    const percent = entry.hpMax > 0 ? Math.max(0, Math.min(100, (entry.hp / entry.hpMax) * 100)) : 0;
+    bar.style.width = `${percent}%`;
+    // Cor da vida: cheia, ferida (abaixo da metade) e crítica (abaixo de um quarto).
+    element.classList.toggle('is-hurt', percent > 0 && percent <= 50);
+    element.classList.toggle('is-critical', percent > 0 && percent <= 25);
     element.append(name, meta, bar);
+    // Quem está na vez: ações principais que sobram.
+    if (entry.id === view.currentId && view.phase === 'turns' && entry.actionsMax > 1) {
+      const dots = span('combat-chip-actions', '');
+      for (let index = 0; index < entry.actionsMax; index += 1) {
+        const dot = document.createElement('i');
+        dot.className = index < entry.actionsLeft ? 'is-on' : '';
+        dots.append(dot);
+      }
+      element.append(dots);
+    }
+    // Redução (armadura) no título, para quem planeja o ataque.
+    if (entry.resist && (entry.resist.physical || entry.resist.magic || entry.resist.pierce)) {
+      element.title += `\n${t('combat.resistTitle', entry.resist)}`;
+    }
     // Provocar aparece como mais um status (com quem provocou e os turnos).
     const statuses = withBuffs(entry, entry.statuses || []);
     if (entry.tauntedById && fighter(entry.tauntedById)) {
@@ -635,6 +720,54 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       element.append(statusBadges(statuses));
     }
     return element;
+  }
+
+  // Passivas da raça do seu personagem (liberadas pelo nível): as de "uma vez por combate,
+  // cena, descanso ou sessão" viram botão (não gastam ação); as outras ficam de lembrete.
+  let raceNotesOpen = false;
+  function racePassives() {
+    const sheet = getSheet();
+    const me = mine();
+    if (!sheet?.raceId || !me || me.dead || isMaster()) {
+      return null;
+    }
+    const level = Number(sheet.level) || 0;
+    const list = (RACE_PASSIVES[sheet.raceId] || []).map((entry, index) => ({ ...entry, index }))
+      .filter((entry) => entry.level <= level && entry.kind !== 'disadvantage');
+    const usable = list.filter((entry) => entry.use);
+    const notes = list.filter((entry) => !entry.use && !entry.fx.length);
+    if (!usable.length && !notes.length) {
+      return null;
+    }
+    const row = document.createElement('div');
+    row.className = 'race-passives';
+    row.append(span('race-passives-title', t('race.passive.title')));
+    for (const entry of usable) {
+      const used = (me.raceUsed || []).includes(entry.index) || (sheet.raceUses || []).includes(`${entry.use}:${entry.index}`);
+      const label = entry.kind === 'stage' ? entry.name : t('race.passive.advantage');
+      const element = button(`${label} · ${t(`race.use.${entry.use}`)}`, used ? null : () => run('UseRacePassive', entry.index), 'combat-button race-passive');
+      element.title = `${entry.text}${entry.buff ? `\n${t('race.passive.buffHint', { turns: entry.buff.turns })}` : ''}${used ? `\n${t('race.passive.used')}` : ''}`;
+      element.disabled = used;
+      element.classList.toggle('is-used', used);
+      row.append(element);
+    }
+    if (notes.length) {
+      const details = document.createElement('details');
+      details.className = 'race-notes';
+      details.open = raceNotesOpen;
+      details.addEventListener('toggle', () => { raceNotesOpen = details.open; });
+      const summary = document.createElement('summary');
+      summary.textContent = t('race.passive.notes', { count: notes.length });
+      const ul = document.createElement('ul');
+      for (const entry of notes) {
+        const li = document.createElement('li');
+        li.append(span('race-note-name', entry.kind === 'stage' ? entry.name : t('race.passive.advantage')), ' ', span('', entry.text));
+        ul.append(li);
+      }
+      details.append(summary, ul);
+      row.append(details);
+    }
+    return row;
   }
 
   // Linha sempre visível para o mestre: cada chefe com o automático (liga e desliga a
@@ -658,6 +791,18 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       const item = document.createElement('div');
       item.className = 'boss-control';
       item.append(span('boss-control-name', entry.name), auto, targeting);
+      // Fragmento Abissal ao cair (cada jogador recebe); itens de drop vêm do Escudo.
+      if (entry.isBoss) {
+        const fragments = document.createElement('input');
+        Object.assign(fragments, { type: 'number', min: 0, max: 9, value: String(boss.fragments || 0), title: t('drop.fragmentsHint') });
+        fragments.setAttribute('aria-label', t('drop.fragments'));
+        fragments.addEventListener('change', () => run('SetFighterFragments', entry.id, Math.min(9, Math.max(0, Number.parseInt(fragments.value, 10) || 0))));
+        const label = document.createElement('label');
+        label.className = 'boss-fragments';
+        label.title = [t('drop.fragmentsHint'), ...(boss.drops || []).map((name) => `• ${name}`)].join('\n');
+        label.append(span('', `◆ ${t('drop.fragmentsShort')}`), fragments);
+        item.append(label);
+      }
       row.append(item);
     }
     return row;
@@ -738,7 +883,7 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       return { label, input };
     };
     const bossName = field('combat.bossName', 'text', '', { maxLength: 30, required: true });
-    const bossHp = field('combat.bossHp', 'number', '100', { min: 1, max: 9999 });
+    const bossHp = field('combat.bossHp', 'number', '100', { min: 1, max: 999999 });
     const bossReflex = field('combat.bossReflex', 'number', '0', { min: -99, max: 99 });
     const resistPhysical = field('resist.physical', 'number', '0', { min: 0, max: 999 });
     const resistMagic = field('resist.magic', 'number', '0', { min: 0, max: 999 });
@@ -853,7 +998,7 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
     order.className = 'combat-chips';
     order.append(...view.fighters.map(chip));
     const event = span('combat-event', feedback || [eventText(view.lastEvent), ticksText()].filter(Boolean).join(' — '));
-    bar.replaceChildren(head, order, prompt(), event);
+    bar.replaceChildren(head, order, prompt(), racePassives() || '', event);
     const log = combatLog();
     if (log) {
       bar.append(log);
@@ -1085,6 +1230,8 @@ export function initCombat({ manager, getRoom, getSheet, rollNotation, selectDam
       const target = fighter(view?.targetId);
       return {
         inCombat: active,
+        // Lutando num combate em qualquer fase (as mãos só mudam pela mesa).
+        fighting: Boolean(view && me),
         myTurnAct: active && current?.id === me.id && view.step === 'act',
         targetEnemy: Boolean(target && !target.down),
         chosenCount: view?.chosenTargets?.length || 0,

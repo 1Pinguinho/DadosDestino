@@ -265,7 +265,7 @@ public sealed class AccountStore
     // O site manda o documento inteiro. Os valores atuais de HP, EA e San das fichas que
     // já existem ficam com o servidor (mudam por rolagens e pelo botão de recuperar),
     // para uma aba aberta há tempo não desfazer o que aconteceu na mesa.
-    public SheetDocument SaveSheets(string accountId, SheetDocument incoming)
+    public SheetDocument SaveSheets(string accountId, SheetDocument incoming, bool keepHands = false)
     {
         incoming.Normalize();
         lock (gate)
@@ -279,12 +279,26 @@ public sealed class AccountStore
                     sheet.Hp.Current = Sheet.Clamp(existing.Hp.Current, Sheet.MinHp, sheet.Hp.Max);
                     sheet.Ea.Current = Sheet.Clamp(existing.Ea.Current, 0, sheet.Ea.Max);
                     sheet.San.Current = Sheet.Clamp(existing.San.Current, 0, sheet.San.Max);
-                    // Itens: se o servidor mexeu depois do que esta ficha viu, valem os do servidor.
+                    // Itens e fragmentos (drop): se o servidor mexeu depois do que esta ficha viu, valem os do servidor.
                     if (sheet.ItemsRev != existing.ItemsRev)
                     {
                         sheet.Items = existing.Items.Select(item => item.Normalized()).ToList();
+                        sheet.Fragments = existing.Fragments;
+                        sheet.DragonFragments = existing.DragonFragments;
+                        EquipRules.ScaleYggdrasil(sheet.Items, sheet.Level);
                     }
                     sheet.ItemsRev = existing.ItemsRev;
+                    if (keepHands)
+                    {
+                        // As armas ficam nas mãos em que estavam no servidor.
+                        foreach (var item in sheet.Items.Where(item => item.Category == "weapon"))
+                        {
+                            var before = existing.Items.FirstOrDefault(old => old.Id == item.Id);
+                            item.Equipped = before is not null && EquipRules.Wielded(before);
+                            item.Slot = item.Equipped ? before!.Slot : string.Empty;
+                        }
+                        EquipRules.EnforceHands(sheet.Items);
+                    }
                 }
             }
             incoming.Version = current.Version + 1;
@@ -374,6 +388,24 @@ public sealed class AccountStore
                 return null;
             }
             sheet.Items = sheet.Items.Where(item => item.Quantity > 0 || item.Category == "other").Take(InventoryItem.MaxSheetItems).ToList();
+            EquipRules.ScaleYggdrasil(sheet.Items, sheet.Level);
+            sheet.ItemsRev++;
+            document.Version++;
+            StoreSheets(accountId, document);
+            return result;
+        }
+    }
+
+    // Mexe na ficha ativa (ex.: Fragmentos Abissais do drop). Sobe o ItemsRev para recarregar.
+    public T? ChangeActive<T>(string accountId, Func<Sheet, T?> change) where T : class
+    {
+        lock (gate)
+        {
+            var document = LoadSheets(accountId);
+            if (document.Active is not { } sheet || change(sheet) is not { } result)
+            {
+                return null;
+            }
             sheet.ItemsRev++;
             document.Version++;
             StoreSheets(accountId, document);

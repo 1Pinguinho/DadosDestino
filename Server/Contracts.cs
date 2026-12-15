@@ -95,7 +95,8 @@ public sealed record RoomSnapshot(
     CombatView? Combat,
     IReadOnlyList<BlindRequestView> BlindRequests,
     string Ambient,
-    string System = "abismo");
+    string System = "abismo",
+    int Pressure = 0);
 
 // Mensagem do chat da sala. Color vazio = espectador. Fica guardada até a sala fechar.
 // Summary: o resumo do combate (mensagem automática ao encerrar).
@@ -137,4 +138,4 @@ public sealed record BlindRequestView(string Id, string Label, string? SkillId, 
 // RecoverStat: "hp" ou "ea". DamageType: "physical", "magic" ou "pierce". ManaCost: EA gasta na magia.
 public sealed record RollPayload(string Id, string Notation, double Total, string Output, string TargetPlayerId, bool IsPrivate, IReadOnlyList<RollDie>? Dice, int ExtraDice, string? DiceColor, string? DiceStyle,
     string? Kind = null, string? EffectTargetId = null, string? RecoverStat = null, string? DamageType = null, int ManaCost = 0,
-    string? StatusId = null, string? AbilityId = null, string? SeatFighterId = null);
+    string? StatusId = null, string? AbilityId = null, string? SeatFighterId = null, int ExtraEa = 0);
